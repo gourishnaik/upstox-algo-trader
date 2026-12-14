@@ -43,7 +43,10 @@ async function loadStatus(showFeedback=false){
     $('connectionBadge').innerHTML=`<i></i>${connected?'Upstox connected':'Broker disconnected'}`;
     $('gate').textContent=data.gate.allowed?'Ready for entries':'Entries blocked';
     $('auth').textContent=connected?(data.gate.reasons.length?data.gate.reasons.join(' · '):'Broker authentication is active and the strategy gate is clear.'):`Connect Upstox to use broker portfolio and trading APIs${data.gate.reasons.length?' · '+data.gate.reasons.join(' · '):''}`;
-    $('connect').hidden=connected;
+    const stopped=Boolean(data.portfolio?.disabled);
+    $('connect').hidden=connected&&!stopped;
+    $('connect').textContent=connected&&stopped?'Reconnect to resume':'Connect Upstox';
+    $('stopButton').hidden=!connected||stopped;
     $('lastUpdated').textContent=`Engine refreshed ${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`;
     $('metrics').innerHTML=[
       metric('Strategy equity',formatMoney(data.gate.equity),'Local strategy ledger'),
@@ -140,8 +143,8 @@ async function loadPortfolio(showFeedback=false){
 async function control(action,button){
   button.disabled=true;
   try{
-    await request(`/api/controls/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:action==='pause'?JSON.stringify({reason:'Paused by operator'}):'{}'});
-    showToast(action==='pause'?'New entries paused':'New entries resumed');
+    await request(`/api/controls/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason:'Stopped by operator; reconnect Upstox to resume'})});
+    showToast('New entries stopped');
     await loadStatus();
   }catch(error){showToast(error.message,true)}finally{button.disabled=false}
 }

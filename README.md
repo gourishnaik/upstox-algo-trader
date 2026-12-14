@@ -184,8 +184,7 @@ npm run start:prod # Run an existing build from dist/
 - `POST /api/execute` — execute pending signals
 - `POST /api/monitor` — evaluate stops and targets
 - `GET /api/broker/reconcile` — read holdings, orders, and funds
-- `POST /api/controls/pause` — pause new entries
-- `POST /api/controls/resume` — resume new entries
+- `POST /api/controls/pause` — stop new entries (connecting Upstox again resumes them)
 
 ## Automated workflow
 
