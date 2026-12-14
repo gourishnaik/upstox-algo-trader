@@ -1,7 +1,84 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CLTF · Upstox Algo</title><link rel="stylesheet" href="/style.css"></head><body>
-<header><div><small>UPSTOX ALGO CONTROL</small><h1>Conservative Large-Cap Trend Following</h1></div><div id="mode" class="pill">…</div></header>
-<main><section class="hero"><div><span class="eyebrow">System status</span><h2 id="gate">Loading…</h2><p id="auth"></p></div><div class="actions"><a class="primary" href="/api/auth/login">Connect Upstox</a><button onclick="control('resume')">Resume entries</button><button class="danger" onclick="control('pause')">Pause entries</button></div></section>
-<section id="metrics" class="metrics"></section>
-<section class="grid"><article><h3>Open positions</h3><div id="positions"></div></article><article><h3>Pending signals</h3><div id="signals"></div></article></section>
-<section class="grid"><article><h3>Order audit</h3><div id="orders"></div></article><article><h3>System log</h3><div id="logs" class="logs"></div></article></section>
-</main><footer>Paper mode is the default. Verify backtests, charges, slippage, corporate actions, earnings dates and exchange holidays before enabling live orders.</footer><script src="/app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#08110f">
+  <title>CLTF · Upstox Algo</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="CLTF dashboard home">
+      <span class="brand-mark">C</span>
+      <span><b>CLTF</b><small>Upstox Algo</small></span>
+    </a>
+    <div class="top-status">
+      <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
+      <span id="mode" class="mode-badge">Loading</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="command-card" aria-labelledby="gate">
+      <div>
+        <span class="eyebrow">System command center</span>
+        <h1 id="gate">Loading system status…</h1>
+        <p id="auth" class="supporting">Connecting to the local trading engine.</p>
+        <p id="lastUpdated" class="timestamp">Not refreshed yet</p>
+      </div>
+      <div class="actions">
+        <a id="connect" class="button button-primary" href="/api/auth/login">Connect Upstox</a>
+        <button id="refreshButton" class="button" type="button">Refresh data</button>
+        <button class="button" type="button" data-control="resume">Resume entries</button>
+        <button class="button button-danger" type="button" data-control="pause">Pause entries</button>
+      </div>
+    </section>
+
+    <section id="metrics" class="metrics" aria-label="Strategy metrics"></section>
+
+    <nav class="view-tabs" aria-label="Dashboard sections">
+      <button class="view-tab active" type="button" data-view="portfolio" aria-selected="true">Portfolio</button>
+      <button class="view-tab" type="button" data-view="strategy" aria-selected="false">Strategy</button>
+      <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
+    </nav>
+
+    <section id="portfolioView" class="view-panel active">
+      <div id="portfolioSummary" class="summary-strip" aria-label="Broker portfolio summary"></div>
+      <section class="panel">
+        <div class="panel-heading">
+          <div><span class="eyebrow">Broker portfolio</span><h2>Investments</h2></div>
+          <label class="search-field"><span class="sr-only">Search investments</span><input id="portfolioSearch" type="search" placeholder="Search stocks or funds"></label>
+        </div>
+        <div class="subtabs" role="tablist" aria-label="Investment type">
+          <button class="subtab active" type="button" data-portfolio-tab="holdings" aria-selected="true">Equity holdings <span id="holdingCount">0</span></button>
+          <button class="subtab" type="button" data-portfolio-tab="mutual-funds" aria-selected="false">Mutual funds <span id="fundCount">0</span></button>
+        </div>
+        <div id="holdingsPanel" class="table-wrap"><div class="empty-state">Loading equity holdings…</div></div>
+        <div id="fundsPanel" class="table-wrap" hidden><div class="empty-state">Loading mutual funds…</div></div>
+      </section>
+    </section>
+
+    <section id="strategyView" class="view-panel" hidden>
+      <div class="two-column">
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Live strategy</span><h2>Open positions</h2></div><span id="positionCount" class="count-badge">0</span></div><div id="positions" class="table-wrap"></div></article>
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Ranked opportunities</span><h2>Pending signals</h2></div><span id="signalCount" class="count-badge">0</span></div><div id="signals" class="table-wrap"></div></article>
+      </div>
+    </section>
+
+    <section id="activityView" class="view-panel" hidden>
+      <div class="two-column">
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Execution history</span><h2>Order audit</h2></div></div><div id="orders" class="table-wrap"></div></article>
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Engine events</span><h2>System log</h2></div></div><div id="logs" class="logs"></div></article>
+      </div>
+    </section>
+  </main>
+
+  <footer><span>CLTF V1</span><span>Real orders require the live confirmation safety lock.</span></footer>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

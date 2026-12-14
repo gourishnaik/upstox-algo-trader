@@ -1,0 +1,33 @@
+services:
+  trader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    container_name: upstox-algo-trader
+    env_file:
+      - .env
+    environment:
+      PORT: ${PORT:-4300}
+      # Windows bind mounts don't emit file events; poll so `nest --watch` sees edits
+      TSC_WATCHFILE: DynamicPriorityPolling
+      TSC_WATCHDIRECTORY: DynamicPriorityPolling
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "${PORT:-4300}:${PORT:-4300}"
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+      - ./public:/app/public
+    command: npm run start:dev
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:'+(process.env.PORT || 4300)+'/api/status').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

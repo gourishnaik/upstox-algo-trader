@@ -19,7 +19,7 @@ export function atr(c:Candle[], period=14): number {
   for(let i=1;i<c.length;i++) tr.push(Math.max(c[i].high-c[i].low,Math.abs(c[i].high-c[i-1].close),Math.abs(c[i].low-c[i-1].close)));
   let a=tr.slice(0,period).reduce((x,y)=>x+y,0)/period; for(let i=period;i<tr.length;i++) a=(a*(period-1)+tr[i])/period; return a;
 }
-export function calculateIndicators(c:Candle[]): Indicators {
-  const closes=c.map(x=>x.close), volumes=c.map(x=>x.volume), e20=ema(closes,20),e50=ema(closes,50),e200=ema(closes,200), n=c.length-1;
-  return {ema20:e20[n],ema50:e50[n],ema200:e200[n],previousEma20:e20[n-1],previousEma50:e50[n-1],rsi14:rsi(closes),volumeSma20:volumes.slice(-20).reduce((a,b)=>a+b,0)/20,atr14:atr(c),return20:closes[n]/closes[n-20]-1};
+export function calculateIndicators(c:Candle[],settings={fast:20,slow:50,trend:200,rsiPeriod:14,volumePeriod:20,atrPeriod:14,returnLookback:20}): Indicators {
+  const closes=c.map(x=>x.close), volumes=c.map(x=>x.volume), e20=ema(closes,settings.fast),e50=ema(closes,settings.slow),e200=ema(closes,settings.trend), n=c.length-1;
+  return {ema20:e20[n],ema50:e50[n],ema200:e200[n],previousEma20:e20[n-1],previousEma50:e50[n-1],rsi14:rsi(closes,settings.rsiPeriod),volumeSma20:volumes.slice(-settings.volumePeriod).reduce((a,b)=>a+b,0)/settings.volumePeriod,atr14:atr(c,settings.atrPeriod),return20:closes[n]/closes[n-settings.returnLookback]-1};
 }

@@ -6,6 +6,7 @@ import { SchedulerService } from './scheduler.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
 import { UpstoxService } from './upstox.service';
+import { MarketDataService } from './market-data.service';
 
-@Module({imports:[ConfigModule.forRoot({isGlobal:true})],controllers:[AppController],providers:[StoreService,UpstoxService,RiskService,StrategyService,SchedulerService]})
+@Module({imports:[ConfigModule.forRoot({isGlobal:true})],controllers:[AppController],providers:[StoreService,UpstoxService,MarketDataService,RiskService,StrategyService,SchedulerService]})
 export class AppModule {}
