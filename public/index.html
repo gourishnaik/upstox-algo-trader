@@ -1,0 +1,7 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CLTF · Upstox Algo</title><link rel="stylesheet" href="/style.css"></head><body>
+<header><div><small>UPSTOX ALGO CONTROL</small><h1>Conservative Large-Cap Trend Following</h1></div><div id="mode" class="pill">…</div></header>
+<main><section class="hero"><div><span class="eyebrow">System status</span><h2 id="gate">Loading…</h2><p id="auth"></p></div><div class="actions"><a class="primary" href="/api/auth/login">Connect Upstox</a><button onclick="control('resume')">Resume entries</button><button class="danger" onclick="control('pause')">Pause entries</button></div></section>
+<section id="metrics" class="metrics"></section>
+<section class="grid"><article><h3>Open positions</h3><div id="positions"></div></article><article><h3>Pending signals</h3><div id="signals"></div></article></section>
+<section class="grid"><article><h3>Order audit</h3><div id="orders"></div></article><article><h3>System log</h3><div id="logs" class="logs"></div></article></section>
+</main><footer>Paper mode is the default. Verify backtests, charges, slippage, corporate actions, earnings dates and exchange holidays before enabling live orders.</footer><script src="/app.js"></script></body></html>
