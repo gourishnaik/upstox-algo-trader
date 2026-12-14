@@ -7,20 +7,28 @@ export class UpstoxService {
   private readonly base='https://api.upstox.com';
   private readonly orderBase='https://api-hft.upstox.com';
   constructor(private store:StoreService) {}
-  token(){ return this.store.get().accessToken || process.env.UPSTOX_ACCESS_TOKEN || ''; }
+  token(){
+    const s=this.store.get();
+    if(s.accessToken&&!(s.tokenIssuedAt&&Date.now()<UpstoxService.expiresAt(s.tokenIssuedAt)))this.expireSession('Upstox session expired (daily 03:30 IST reset); reconnect');
+    return this.store.get().accessToken||'';
+  }
+  /** Upstox access tokens are valid until the next 03:30 IST (22:00 UTC) after issue. */
+  static expiresAt(issuedAt:string){const issued=new Date(issuedAt),expiry=Date.UTC(issued.getUTCFullYear(),issued.getUTCMonth(),issued.getUTCDate(),22,0,0);return expiry>issued.getTime()?expiry:expiry+86400000;}
+  private expireSession(message:string){this.store.update(s=>{delete s.accessToken;delete s.tokenIssuedAt;});this.store.log(message,'WARN');}
   mode():TradingMode { return (process.env.TRADING_MODE==='LIVE'?'LIVE':'PAPER'); }
   authUrl(state:string){ const p=new URLSearchParams({response_type:'code',client_id:process.env.UPSTOX_API_KEY||'',redirect_uri:process.env.UPSTOX_REDIRECT_URI||'',state}); return `${this.base}/v2/login/authorization/dialog?${p}`; }
   async exchangeCode(code:string){
     const body=new URLSearchParams({code,client_id:process.env.UPSTOX_API_KEY||'',client_secret:process.env.UPSTOX_API_SECRET||'',redirect_uri:process.env.UPSTOX_REDIRECT_URI||'',grant_type:'authorization_code'});
     const r=await fetch(`${this.base}/v2/login/authorization/token`,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body});
     const data:any=await r.json(); if(!r.ok) throw new Error(data?.errors?.[0]?.message||'Token exchange failed');
-    this.store.update(s=>{s.accessToken=data.access_token; delete s.oauthState;}); return data;
+    this.store.update(s=>{s.accessToken=data.access_token; s.tokenIssuedAt=new Date().toISOString(); delete s.oauthState;}); return data;
   }
   private async api(path:string, init:RequestInit={}, base=this.base){
     const token=this.token(); if(!token) throw new Error('Upstox is not authenticated');
     let last:Error|undefined;const attempts=String(init.method||'GET').toUpperCase()==='GET'?3:1;
     for(let attempt=0;attempt<attempts;attempt++)try{
       const r=await fetch(`${base}${path}`,{...init,headers:{Accept:'application/json',Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(init.headers||{})}});
+      if(r.status===401){this.expireSession('Upstox rejected the access token; reconnect');throw new Error('Upstox is not authenticated');}
       const data:any=await r.json();
       if(r.ok&&data.status!=='error')return data.data;
       const error=new Error(data?.errors?.[0]?.message||`Upstox HTTP ${r.status}`);
