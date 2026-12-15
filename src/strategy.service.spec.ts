@@ -179,6 +179,27 @@ describe('paper trading engine', () => {
   });
 });
 
+describe('paper test buy', () => {
+  it('buys without a signal or window, sized by the normal rules, then the strategy exits it', async () => {
+    const { store, strategy, prices } = build();
+    store.update(s => { s.signal = signal({ entrySignal: false, crossUp: false, trendValid: false }); });
+    await strategy.manualPaperEntry(at('15:00'));
+    const p = strategy.position()!;
+    expect(p.quantity).toBe(85); // same sizing as a signal entry
+    expect(store.book().orders[0]).toMatchObject({ side: 'BUY', reason: 'MANUAL_TEST_ENTRY', mode: 'PAPER' });
+    await expect(strategy.manualPaperEntry(at('15:01'))).rejects.toThrow('already open');
+    prices.etf = 280; // below the stop: sold by the strategy, not by hand
+    await strategy.onTick(at('15:05'));
+    expect(strategy.position()).toBeUndefined();
+    expect(store.book().positions[0]).toMatchObject({ status: 'CLOSED', exitReason: 'STOP_LOSS' });
+  });
+  it('is refused outside paper mode', async () => {
+    const { strategy } = build();
+    process.env.TRADING_MODE = 'LIVE';
+    await expect(strategy.manualPaperEntry(at('15:00'))).rejects.toThrow('only allowed in PAPER');
+  });
+});
+
 describe('MCX contract roll safety (paper)', () => {
   const OLD = 'MCX_FO|1', NEXT = 'MCX_FO|2';
   const contract = (key: string, expiry: string) => ({ symbol: 'NIFTYBEES', instrumentKey: key, tradingSymbol: `FUT ${expiry}`, expiry, lotSize: 1 });

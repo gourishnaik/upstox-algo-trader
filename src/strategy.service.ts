@@ -394,6 +394,33 @@ export class StrategyService {
    * fresh quote (the last known price is only the paper fill / log reference) and ignores the
    * daily exit-attempt cap.
    */
+  /**
+   * PAPER only: buys now, without a buy signal and outside the buy window, so the order,
+   * position, stop and exit flow can be tested. Sizing, the risk gate and quote checks still apply.
+   */
+  async manualPaperEntry(now = new Date()) {
+    const cfg = loadConfig(), date = istDate(now);
+    if (cfg.mode !== 'PAPER') throw new Error('Test buys are only allowed in PAPER mode');
+    if (this.position()) throw new Error('A position is already open');
+    if (this.execution.activeOrders().length) throw new Error('An order is still working');
+    const gate = this.risk.gate();
+    if (!gate.allowed) throw new Error(`Risk gate closed: ${gate.reasons.join('; ')}`);
+    const quote = await this.marketData.quote();
+    if (quote.stale || quote.suspect) throw new Error(`Quote is ${quote.stale ? 'stale' : 'suspect'}; try again in a moment`);
+    const contract = this.store.get().contract;
+    if (cfg.exchange === 'MCX' && !(contract?.instrumentKey === this.marketData.etfKey() && contract.lotSize >= 1)) throw new Error(`No lot size known for ${cfg.symbol}`);
+    const lotSize = cfg.exchange === 'MCX' ? contract!.lotSize : 1;
+    const book = this.store.book();
+    const size = sizeEntry({ price: quote.etf.price, cash: book.portfolio.cash, equity: this.risk.equity(), cfg, lotSize });
+    if (size.quantity < 1) throw new Error(`Position size is 0 ${lotSize > 1 ? `lots of ${lotSize}` : 'units'} (cash ${f2(book.portfolio.cash)}, risk budget ${f2(size.riskBudget)})`);
+    let attempt = 90;
+    while (book.orders.some(o => o.tag === this.execution.newTag('BUY', date, attempt))) attempt++;
+    this.store.log('TRADE', 'entry', `TEST BUY ${size.quantity} ${cfg.symbol} requested by operator (paper; no signal; limited by ${size.limitedBy}; planned risk ${f2(size.plannedRisk)} of ${f2(size.riskBudget)} budget)`);
+    const order = await this.execution.execute({ side: 'BUY', quantity: size.quantity, refPrice: quote.etf.price, reason: 'MANUAL_TEST_ENTRY', tag: this.execution.newTag('BUY', date, attempt) }, this.marketData.etfKey(), cfg.symbol);
+    this.applyFill(order, now, { signalDate: 'MANUAL', plannedRisk: size.plannedRisk });
+    return this.position();
+  }
+
   async manualExit(reason: 'MANUAL_EXIT' | 'EMERGENCY_EXIT' = 'MANUAL_EXIT') {
     const p = this.position();
     if (!p) throw new Error('No open position');

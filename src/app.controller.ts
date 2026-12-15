@@ -112,6 +112,12 @@ export class AppController {
   }
   @Post('controls/resume') resume() { this.risk.setEmergencyStop(false); return this.status(); }
   @Post('controls/exit-position') async exitPosition() { await this.strategy.manualExit(); return this.status(); }
+  /** PAPER only: buy now without a signal, to test the order and position flow. */
+  @Post('controls/paper-buy') async paperBuy() {
+    try { await this.strategy.manualPaperEntry(); }
+    catch (error) { throw new BadRequestException((error as Error).message); }
+    return this.status();
+  }
 
   @Get('broker/reconcile') async reconcile() {
     const [holdings, orders, funds] = await Promise.all([this.upstox.holdings(), this.upstox.orders(), this.upstox.funds()]);
