@@ -11,12 +11,13 @@ import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
 import { UpstoxService } from './upstox.service';
+import { BacktestService } from './backtest.service';
 
 @Controller('api')
 export class AppController {
   /** Broker portfolio polled every 30 s while any dashboard is open, shared across open tabs. */
   private readonly portfolio$: Observable<MessageEvent>;
-  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private risk: RiskService, private strategy: StrategyService) {
+  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private risk: RiskService, private strategy: StrategyService, private backtests: BacktestService) {
     this.portfolio$ = timer(0, 30000).pipe(
       switchMap(() => from(this.portfolio()).pipe(catchError(error => of({ holdings: [], mutualFunds: [], errors: [(error as Error).message], updatedAt: new Date().toISOString() })))),
       map(data => ({ type: 'portfolio', data })), share());
@@ -66,11 +67,19 @@ export class AppController {
     return rows.filter(r => (!level || r.level === (level.toUpperCase() as LogLevel)) && (!category || r.category === category)).slice(-max).reverse();
   }
 
+  /** Backtest of the strategy as configured now (re-run by the engine when settings change). */
   @Get('backtest/latest') backtest() {
-    const file = join(this.store.dataDir, 'reports', 'backtest-latest.json');
-    if (!existsSync(file)) return { available: false, hint: 'Run: npm run backtest' };
-    const result = JSON.parse(readFileSync(file, 'utf8'));
-    return { available: true, metrics: result.metrics, options: result.options, trades: result.trades, adjustedBars: result.adjustedBars };
+    const { current, running, error } = this.backtests.status();
+    if (!current) return { available: false, running, error, symbol: loadConfig().symbol };
+    const r = current.result;
+    // The comparison report is written by `npm run backtest:compare`; only link it when it is for this symbol.
+    const compareFile = join(this.store.dataDir, 'reports', 'compare.json');
+    let compareAvailable = false;
+    try { compareAvailable = existsSync(compareFile) && JSON.parse(readFileSync(compareFile, 'utf8')).symbol === current.symbol; } catch { /* no link */ }
+    return {
+      available: true, generatedAt: current.generatedAt, symbol: current.symbol, summary: current.summary, capital: current.capital, lotSize: current.lotSize, source: current.source,
+      metrics: r.metrics, options: r.options, trades: r.trades, adjustedBars: r.adjustedBars, rolls: r.rolls, rollCosts: r.rollCosts, indexSelf: r.config.indexSelf, compareAvailable,
+    };
   }
 
   /** Data for /report.html: run `npm run backtest:compare` to refresh it. */

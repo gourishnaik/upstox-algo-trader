@@ -164,6 +164,24 @@ describe('position sizing', () => {
     expect(s.limitedBy).toBe('cash');
     expect(s.estimatedCost).toBeLessThanOrEqual(5000 * 0.99);
   });
+  it('sizes MCX futures in whole lots, rounding each limit down', () => {
+    const wide = cfg({ SLIPPAGE_PERCENT: '0', STOP_LOSS_PERCENT: '5', MAX_RISK_PER_TRADE_PERCENT: '2.5', MAX_POSITION_ALLOCATION_PERCENT: '100' });
+    // Risk allows 181 units of a 358 contract with 1,30,000 equity; a 250-unit lot does not fit.
+    const none = sizeEntry({ price: 358, cash: 130000, equity: 130000, cfg: wide, lotSize: 250 });
+    expect(none.byRisk).toBe(0);
+    expect(none.quantity).toBe(0);
+    // With 10,00,000 equity risk allows 1396 units: 5 lots of 250, never 1396.
+    const some = sizeEntry({ price: 358, cash: 1000000, equity: 1000000, cfg: wide, lotSize: 250 });
+    expect(some.quantity).toBe(1250);
+    expect(some.quantity % 250).toBe(0);
+    expect(some.plannedRisk).toBeLessThanOrEqual(some.riskBudget);
+    expect(some.lotSize).toBe(250);
+  });
+  it('treats a missing or invalid lot size as 1', () => {
+    const a = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c });
+    expect(sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c, lotSize: 0 }).quantity).toBe(a.quantity);
+    expect(sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c, lotSize: Number.NaN }).quantity).toBe(a.quantity);
+  });
   it('returns zero units when nothing fits', () => {
     expect(sizeEntry({ price: 300, cash: 200, equity: 200, cfg: c }).quantity).toBe(0);
     expect(sizeEntry({ price: 0, cash: 1000, equity: 1000, cfg: c }).quantity).toBe(0);

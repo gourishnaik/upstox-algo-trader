@@ -233,16 +233,23 @@ export class StrategyService {
         cash = Math.min(cash, brokerCash);
       } catch (error) { this.logOnce(`funds-${date}`, 'ERROR', 'entry', `Cannot read broker funds (${(error as Error).message}); entry postponed`); return; }
     }
-    const size = sizeEntry({ price: quote.etf.price, cash, equity, cfg });
-    const sizing = { price: quote.etf.price, cash, equity, byCash: size.byCash, byAllocation: size.byAllocation, byRisk: size.byRisk, limitedBy: size.limitedBy, plannedRisk: +size.plannedRisk.toFixed(2), riskBudget: +size.riskBudget.toFixed(2), allocationBudget: +size.allocationBudget.toFixed(2), estimatedCost: +size.estimatedCost.toFixed(2) };
+    // MCX futures trade in whole lots of the contract; never guess the lot size.
+    const contract = this.store.get().contract;
+    if (cfg.exchange === 'MCX' && !(contract?.instrumentKey === this.marketData.etfKey() && contract.lotSize >= 1)) {
+      this.logOnce(`lot-${date}`, 'ERROR', 'entry', `No lot size known for ${cfg.symbol} (contract ${contract?.tradingSymbol || 'not resolved'}); entry postponed`);
+      return;
+    }
+    const lotSize = cfg.exchange === 'MCX' ? contract!.lotSize : 1;
+    const size = sizeEntry({ price: quote.etf.price, cash, equity, cfg, lotSize });
+    const sizing = { price: quote.etf.price, cash, equity, lotSize, lots: size.quantity / lotSize, byCash: size.byCash, byAllocation: size.byAllocation, byRisk: size.byRisk, limitedBy: size.limitedBy, plannedRisk: +size.plannedRisk.toFixed(2), riskBudget: +size.riskBudget.toFixed(2), allocationBudget: +size.allocationBudget.toFixed(2), estimatedCost: +size.estimatedCost.toFixed(2) };
     if (size.quantity < 1) {
       this.store.updateBook(b => { b.portfolio.lastEntrySignalDate = signalDate; });
-      this.store.log('WARN', 'entry', `Buy signal ${signalDate} skipped: position size is 0 units (insufficient funds or risk budget)`, sizing);
+      this.store.log('WARN', 'entry', `Buy signal ${signalDate} skipped: position size is 0 ${lotSize > 1 ? `lots (1 lot = ${lotSize} units costs ~${f2(lotSize * size.expectedFill)}, risks ~${f2(lotSize * size.expectedFill * cfg.stopLossPct)})` : 'units'}; insufficient funds or risk budget`, sizing);
       return;
     }
     // The signal is marked used before the order goes out, so a crash cannot buy twice.
     this.store.updateBook(b => { b.portfolio.lastEntrySignalDate = signalDate; b.entryAttempts[signalDate] = attempts + 1; });
-    this.store.log('TRADE', 'entry', `BUY ${size.quantity} ${cfg.symbol} on the ${signalDate} signal (limited by ${size.limitedBy}; planned risk ${f2(size.plannedRisk)} of ${f2(size.riskBudget)} budget)`, sizing);
+    this.store.log('TRADE', 'entry', `BUY ${size.quantity} ${cfg.symbol}${lotSize > 1 ? ` (${size.quantity / lotSize} lot${size.quantity / lotSize > 1 ? 's' : ''} of ${lotSize})` : ''} on the ${signalDate} signal (limited by ${size.limitedBy}; planned risk ${f2(size.plannedRisk)} of ${f2(size.riskBudget)} budget)`, sizing);
     try {
       const order = await this.execution.execute({ side: 'BUY', quantity: size.quantity, refPrice: quote.etf.price, reason: 'ENTRY_EMA_CROSS_UP', tag: this.execution.newTag('BUY', date, attempts + 1) }, this.marketData.etfKey(), cfg.symbol);
       this.applyFill(order, now, { signalDate, plannedRisk: size.plannedRisk });

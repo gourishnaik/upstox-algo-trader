@@ -3,6 +3,7 @@
  *
  *   npm run backtest -- [--from 2016-01-01] [--to 2026-12-12] [--capital 100000]
  *                       [--etf-csv path --index-csv path] [--refresh] [--out data/reports]
+ *                       [--lot-size N]   (MCX: default is the current contract's lot size)
  *
  * Strategy parameters come from the same environment variables as live trading (.env is read
  * if present), so a backtest always runs the configuration you would trade.
@@ -40,14 +41,19 @@ async function main() {
   const etfCsv = typeof a['etf-csv'] === 'string' ? a['etf-csv'] : join(dataDir, proxy ? `${cfg.symbol}_PROXY.csv` : `${cfg.symbol}.csv`);
   const indexCsv = typeof a['index-csv'] === 'string' ? a['index-csv'] : cfg.indexSelf ? etfCsv : join(dataDir, `${cfg.indexInstrumentKey.replace(/[^A-Za-z0-9]+/g, '_')}.csv`);
 
+  // MCX futures trade in whole lots: size the backtest the same way as the engine.
+  let lotSize = typeof a['lot-size'] === 'string' ? Number(a['lot-size']) : 1;
+  if (!(Number.isInteger(lotSize) && lotSize >= 1)) throw new Error('--lot-size must be a whole number >= 1');
+  const contract = cfg.exchange === 'MCX' ? await resolveMcxContract(cfg.symbol, cfg.rollDaysBeforeExpiry, istDate()) : undefined;
+  if (contract && typeof a['lot-size'] !== 'string') lotSize = contract.lotSize;
+
   if (proxy && (a.refresh || !existsSync(etfCsv))) {
     console.log(`Downloading ${cfg.proxySymbol} and ${cfg.proxyFxSymbol} daily history from Yahoo…`);
     const [asset, fx] = await Promise.all([downloadYahooDaily(cfg.proxySymbol, '25y'), downloadYahooDaily(cfg.proxyFxSymbol, '25y')]);
     const raw = proxyCandles(asset, fx, cfg.proxyUnitDivisor);
     // Scale to the traded contract's price level, so lot sizing and rupee amounts are realistic.
     let scale = 1, broker: Candle[] = [];
-    if (cfg.exchange === 'MCX') {
-      const contract = await resolveMcxContract(cfg.symbol, cfg.rollDaysBeforeExpiry, istDate());
+    if (contract) {
       broker = await downloadDailyCandles(contract.instrumentKey, `${Number(to.slice(0, 4)) - 1}-01-01`, to);
       scale = proxyScale(raw, broker);
       console.log(`Scale ${scale.toFixed(4)} from ${broker.length} ${contract.tradingSymbol} candles: MCX trades ${((scale - 1) * 100).toFixed(2)}% over ${cfg.proxySymbol} x ${cfg.proxyFxSymbol} / ${cfg.proxyUnitDivisor}`);
@@ -69,7 +75,7 @@ async function main() {
   const index = readCandlesCsv(indexCsv).filter(c => c.timestamp.slice(0, 10) < today);
 
   const from = typeof a.from === 'string' ? a.from : undefined;
-  const result = runBacktest(etf, index, cfg, { initialCapital: capital, from, to });
+  const result = runBacktest(etf, index, cfg, { initialCapital: capital, from, to, lotSize });
   const m = result.metrics;
   const inr = (x: number) => `₹${x.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
   const f2 = (x: number) => (Number.isFinite(x) ? x.toFixed(2) : '∞');

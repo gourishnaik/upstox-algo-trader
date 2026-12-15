@@ -116,9 +116,15 @@ export function indicatorExitReason(signal: DailySignal | undefined, sessionsHel
   return undefined;
 }
 
-export interface SizingInput { price: number; cash: number; equity: number; cfg: StrategyConfig; }
+export interface SizingInput {
+  price: number; cash: number; equity: number; cfg: StrategyConfig;
+  /** Units per tradable lot (MCX futures). Quantities are whole lots. Default 1. */
+  lotSize?: number;
+}
 export interface Sizing {
+  /** Units, always a whole number of lots. */
   quantity: number;
+  lotSize: number;
   expectedFill: number;
   byCash: number;
   byAllocation: number;
@@ -137,14 +143,16 @@ export interface Sizing {
  *  - allocation: cost incl. charges <= MAX_POSITION_ALLOCATION_PERCENT of strategy equity
  *  - risk:       quantity x (fill - stop) <= MAX_RISK_PER_TRADE_PERCENT of strategy equity
  *                (plus round-trip charges when RISK_INCLUDES_COSTS=true)
- * No leverage: the cash limit never exceeds cash actually held.
+ * No leverage: the cash limit never exceeds cash actually held. Each limit is rounded down to
+ * whole lots, so a position never goes past a limit to reach a full lot.
  */
-export function sizeEntry({ price, cash, equity, cfg }: SizingInput): Sizing {
+export function sizeEntry({ price, cash, equity, cfg, lotSize = 1 }: SizingInput): Sizing {
+  const lot = Number.isFinite(lotSize) && lotSize >= 1 ? Math.floor(lotSize) : 1;
   const expectedFill = price * (1 + cfg.slippagePct);
   const riskBudget = Math.max(0, equity * cfg.maxRiskPerTradePct);
   const allocationBudget = Math.max(0, equity * cfg.maxAllocationPct);
   const cashBudget = Math.max(0, cash * (1 - cfg.cashBufferPct));
-  const empty: Sizing = { quantity: 0, expectedFill, byCash: 0, byAllocation: 0, byRisk: 0, limitedBy: 'none', plannedRisk: 0, riskBudget, allocationBudget, estimatedBuyCharges: 0, estimatedCost: 0 };
+  const empty: Sizing = { quantity: 0, lotSize: lot, expectedFill, byCash: 0, byAllocation: 0, byRisk: 0, limitedBy: 'none', plannedRisk: 0, riskBudget, allocationBudget, estimatedBuyCharges: 0, estimatedCost: 0 };
   if (!(price > 0) || !(equity > 0) || !(cash > 0)) return empty;
 
   const buyCost = (q: number) => q * expectedFill + estimateCharges('BUY', expectedFill, q, cfg.charges).total;
@@ -156,7 +164,7 @@ export function sizeEntry({ price, cash, equity, cfg }: SizingInput): Sizing {
   const largest = (fn: (q: number) => number, budget: number, perUnit: number) => {
     let q = Math.floor(budget / perUnit);
     while (q > 0 && fn(q) > budget) q--;
-    return Math.max(0, q);
+    return Math.max(0, Math.floor(q / lot) * lot);
   };
   const byCash = largest(buyCost, cashBudget, expectedFill);
   const byAllocation = largest(buyCost, allocationBudget, expectedFill);
@@ -164,7 +172,7 @@ export function sizeEntry({ price, cash, equity, cfg }: SizingInput): Sizing {
   const quantity = Math.min(byCash, byAllocation, byRisk);
   const limitedBy = quantity === byRisk ? 'risk' : quantity === byAllocation ? 'allocation' : 'cash';
   const estimatedBuyCharges = estimateCharges('BUY', expectedFill, quantity, cfg.charges).total;
-  return { quantity, expectedFill, byCash, byAllocation, byRisk, limitedBy, plannedRisk: quantity * (expectedFill - stopFill), riskBudget, allocationBudget, estimatedBuyCharges, estimatedCost: quantity * expectedFill + estimatedBuyCharges };
+  return { quantity, lotSize: lot, expectedFill, byCash, byAllocation, byRisk, limitedBy, plannedRisk: quantity * (expectedFill - stopFill), riskBudget, allocationBudget, estimatedBuyCharges, estimatedCost: quantity * expectedFill + estimatedBuyCharges };
 }
 
 export interface RiskInput { equity: number; dayStartEquity: number; monthPeakEquity: number; emergencyStop: boolean; emergencyReason?: string; cfg: StrategyConfig; }

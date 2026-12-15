@@ -47,7 +47,11 @@ export interface BacktestTrade {
 }
 
 export interface EquityPoint { date: string; equity: number; cash: number; inPosition: boolean; }
-export interface BacktestOptions { initialCapital: number; from?: string; to?: string; }
+export interface BacktestOptions {
+  initialCapital: number; from?: string; to?: string;
+  /** Units per lot (MCX futures): positions are whole lots. Default 1. */
+  lotSize?: number;
+}
 export interface BacktestResult { config: StrategyConfig; options: BacktestOptions; adjustedBars: number; rolls: number; rollCosts: number; trades: BacktestTrade[]; equity: EquityPoint[]; blockedEntries: { date: string; reasons: string[] }[]; metrics: Metrics; }
 
 interface OpenPosition { levels: PositionLevels; quantity: number; entryPrice: number; entryIndex: number; entryDate: string; signalDate: string; entryCharges: number; plannedRisk: number; equityAtEntry: number; }
@@ -142,8 +146,8 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
       });
       if (!idx) reasons.push('No Nifty candle for this session');
       lastEntrySignalDate = prevSignal.date;
-      const size = reasons.length ? undefined : sizeEntry({ price: bar.open, cash, equity: equityNow, cfg });
-      if (size && size.quantity < 1) reasons.push(`Position size is zero (cash ${cash.toFixed(0)}, risk budget ${size.riskBudget.toFixed(0)})`);
+      const size = reasons.length ? undefined : sizeEntry({ price: bar.open, cash, equity: equityNow, cfg, lotSize: options.lotSize });
+      if (size && size.quantity < 1) reasons.push(`Position size is zero${size.lotSize > 1 ? ` lots (lot ${size.lotSize})` : ''} (cash ${cash.toFixed(0)}, risk budget ${size.riskBudget.toFixed(0)})`);
       if (reasons.length) blockedEntries.push({ date, reasons });
       else if (size) {
         const fill = size.expectedFill, charges = estimateCharges('BUY', fill, size.quantity, cfg.charges).total;

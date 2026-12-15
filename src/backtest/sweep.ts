@@ -26,6 +26,9 @@ function combinations(grid: Grid): Record<string, string>[] {
 function main() {
   if (existsSync('.env')) process.loadEnvFile('.env');
   const split = arg('split', '2016-01-01'), capital = Number(arg('capital', '100000')), top = Number(arg('top', '15'));
+  // MCX futures trade in whole lots; pass the contract's lot size (GOLDPETAL is 1).
+  const lotSize = Number(arg('lot-size', '1'));
+  if (!(Number.isInteger(lotSize) && lotSize >= 1)) throw new Error('--lot-size must be a whole number >= 1');
   const base = loadConfig();
   const dir = join(process.cwd(), 'data', 'history');
   const today = istDate();
@@ -46,9 +49,9 @@ function main() {
   const rows = combinations(grid).map(params => {
     // Sizing is fixed across the sweep (full allocation, risk not binding) so only the rules differ.
     const cfg = loadConfig({ ...process.env, MAX_POSITION_ALLOCATION_PERCENT: '100', MAX_RISK_PER_TRADE_PERCENT: '10', MAX_MONTHLY_DRAWDOWN_PERCENT: '100', MAX_DAILY_LOSS_PERCENT: '100', ...params });
-    const ins = runBacktest(etf, index, cfg, { initialCapital: capital, to: inSampleTo }).metrics;
-    const oos = runBacktest(etf, index, cfg, { initialCapital: capital, from: split }).metrics;
-    const full = runBacktest(etf, index, cfg, { initialCapital: capital }).metrics;
+    const ins = runBacktest(etf, index, cfg, { initialCapital: capital, to: inSampleTo, lotSize }).metrics;
+    const oos = runBacktest(etf, index, cfg, { initialCapital: capital, from: split, lotSize }).metrics;
+    const full = runBacktest(etf, index, cfg, { initialCapital: capital, lotSize }).metrics;
     return { params, ins, oos, full };
   });
   if (arg('sort', 'is') === 'is') rows.sort((a, b) => b.ins.sharpe - a.ins.sharpe);

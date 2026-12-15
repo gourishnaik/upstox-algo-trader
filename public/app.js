@@ -141,9 +141,13 @@ function renderLogs(){
 async function loadBacktest(){
   try{
     const r=await request('/api/backtest/latest');
-    if(!r.available){$('backtest').innerHTML=empty('No backtest yet. Run: npm run backtest   (Docker: docker compose exec trader npm run backtest)');return}
+    if(!r.available){
+      $('backtest').innerHTML=empty(r.running||!r.error?`Backtesting the current ${escapeHtml(r.symbol||'')} strategy… this takes a few seconds.`:`Backtest of the current strategy failed: ${escapeHtml(r.error)}`);
+      if(r.running||!r.error)setTimeout(()=>{if(!$('backtestView').hidden)loadBacktest()},4000);
+      return}
     const m=r.metrics,f=x=>Number.isFinite(x)?x.toFixed(2):'∞';
-    $('backtest').innerHTML=`<p class="supporting" style="margin-bottom:14px"><a class="button" href="/report.html" target="_blank" rel="noopener">Open the full comparison report</a></p>`+kv([
+    $('backtest').innerHTML=`<p class="supporting" style="margin-bottom:14px">Current strategy: ${escapeHtml(r.summary)}<br><small>Data: ${escapeHtml(r.source)} · capital ${fm0(r.capital)}${r.lotSize>1?` · lot ${r.lotSize} units`:''} · run ${escapeHtml(new Date(r.generatedAt).toLocaleString('en-IN'))}</small></p>`
+      +(r.compareAvailable?`<p class="supporting" style="margin-bottom:14px"><a class="button" href="/report.html" target="_blank" rel="noopener">Open the full comparison report</a></p>`:'')+kv([
       ['Period',`${m.startDate} → ${m.endDate}`,`${m.years.toFixed(1)} years`],
       ['Net profit',`<span class="${tone(m.netProfit)}">${fm0(m.netProfit)}</span>`,`${f(m.netProfitPct)}% on ${fm0(m.initialCapital)}`],
       ['CAGR',`${f(m.cagrPct)}%`,`buy & hold ${f(m.benchmark.buyAndHoldCagrPct)}%`],
@@ -153,7 +157,7 @@ async function loadBacktest(){
       ['Profit factor',f(m.profitFactor),`expectancy ${fm(m.expectancy)}`],
       ['Max consecutive losses',String(m.maxConsecutiveLosses),`wins ${m.maxConsecutiveWins}`],
       ['Time in market',`${f(m.exposurePct)}%`,`avg hold ${f(m.averageSessionsHeld)} sessions`],
-      ['Charges',fm0(m.totalCharges),`${r.adjustedBars} bad bars cleaned`],
+      ['Charges',fm0(m.totalCharges),r.rolls?`incl. ${r.rolls} contract rolls (${fm0(r.rollCosts)})`:r.indexSelf?'':`${r.adjustedBars} bad bars cleaned`],
     ])+`<div class="table-wrap" style="margin-top:16px">${renderTable(r.trades.slice().reverse(),[
       {label:'Trade',render:x=>`<div class="instrument"><b>${escapeHtml(x.entryDate)} → ${escapeHtml(x.exitDate)}</b><small>signal ${escapeHtml(x.signalDate)} · ${x.sessionsHeld} sessions</small></div>`},
       {label:'Qty',numeric:true,render:x=>fn(x.quantity)},
