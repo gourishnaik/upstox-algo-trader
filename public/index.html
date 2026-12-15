@@ -16,6 +16,12 @@
       <span class="brand-mark">T</span>
       <span><b>MA Trend</b><small>Conservative EMA trend-following · Upstox</small></span>
     </a>
+    <nav class="view-tabs" aria-label="Dashboard sections">
+      <button class="view-tab active" type="button" data-view="strategy" aria-selected="true">Strategy</button>
+      <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
+      <button class="view-tab" type="button" data-view="backtest" aria-selected="false">Backtest</button>
+      <button class="view-tab" type="button" data-view="portfolio" aria-selected="false">Broker portfolio</button>
+    </nav>
     <div class="top-status">
       <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
       <span id="liveBadge" class="live-badge"><i></i>Connecting</span>
@@ -43,12 +49,6 @@
 
     <section id="metrics" class="metrics" aria-label="Strategy metrics"></section>
 
-    <nav class="view-tabs" aria-label="Dashboard sections">
-      <button class="view-tab active" type="button" data-view="strategy" aria-selected="true">Strategy</button>
-      <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
-      <button class="view-tab" type="button" data-view="backtest" aria-selected="false">Backtest</button>
-      <button class="view-tab" type="button" data-view="portfolio" aria-selected="false">Broker portfolio</button>
-    </nav>
 
     <section id="strategyView" class="view-panel active">
       <div class="two-column">
