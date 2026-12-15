@@ -5,6 +5,7 @@ import { join } from 'path';
 import { Observable, auditTime, catchError, from, interval, map, merge, of, share, startWith, switchMap, timer } from 'rxjs';
 import { describeConfig, loadConfig } from './config';
 import { istDate } from './core/calendar';
+import { estimateCharges } from './core/charges';
 import { LogLevel } from './domain';
 import { MarketDataService } from './market-data.service';
 import { RiskService } from './risk.service';
@@ -35,6 +36,13 @@ export class AppController {
     const etfQuote = s.quotes?.[key], indexQuote = s.quotes?.[this.marketData.indexKey()];
     const gate = this.risk.gate();
     const blockers = etfQuote && indexQuote ? this.strategy.entryBlockers(new Date(), etfQuote.price, indexQuote.price, etfQuote) : ['No market quote yet'];
+    // What selling the whole position at the last price would leave after slippage and all charges.
+    let exitEstimate: { fill: number; slippage: number; sellCharges: number; netPnl: number } | undefined;
+    if (position) {
+      const last = position.lastPrice || position.entryPrice, q = position.quantity;
+      const fill = last * (1 - cfg.slippagePct), sellCharges = estimateCharges('SELL', fill, q, cfg.charges).total;
+      exitEstimate = { fill, slippage: (last - fill) * q, sellCharges, netPnl: (fill - position.entryPrice) * q - position.entryCharges - sellCharges };
+    }
     return {
       mode: cfg.mode, liveConfirmed: cfg.liveConfirmed, authenticated: !!this.upstox.token(), autoStart: process.env.AUTO_START === 'true',
       config: {
@@ -52,7 +60,7 @@ export class AppController {
       monitoring: { ...this.strategy.health(), protection: position ? this.strategy.protectionText() : undefined },
       signal: s.signal, signalUpdatedAt: s.signalUpdatedAt,
       equity: this.risk.equity(), gate, entryBlockers: blockers,
-      portfolio: book.portfolio, position,
+      portfolio: book.portfolio, position, exitEstimate,
       closedPositions: book.positions.filter(p => p.status === 'CLOSED').slice(0, 50),
       orders: book.orders.slice(0, 100),
       logs: s.logs.slice(0, 200),

@@ -70,11 +70,12 @@ function renderStatus(d){
   $('outage').hidden=!blind;
   if(blind)$('outage').innerHTML=`<strong>No usable price for ${fn(Math.round(m.blindSeconds))} s.</strong> The engine cannot check its stop at ${fn(p.effectiveStop)}. ${escapeHtml(m.protection||'')}`;
 
-  const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0,unrealNet=p?unreal-p.entryCharges:0;
+  const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0,ex=d.exitEstimate,net=p?(ex?ex.netPnl:unreal-p.entryCharges):0;
+  const exitCosts=ex?`${fm(p.entryCharges+ex.sellCharges)} charges + ${fm(ex.slippage)} slippage`:`${fm(p.entryCharges)} buy charges`;
   const closedCharges=d.portfolio.totalCharges-(p?.entryCharges||0);
   $('metrics').innerHTML=[
     metric('Strategy equity',fm0(d.equity),`Capital ${fm0(d.portfolio.configuredCapital)} · peak ${fm0(d.portfolio.peakEquity)}`),
-    p?metric('Live P&L (open position)',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,`${pct(((p.lastPrice||p.entryPrice)/p.entryPrice-1)*100)} · ${fm(unrealNet)} after ${fm(p.entryCharges)} buy charges · cash ${fm0(d.portfolio.cash)}`,'var(--blue)')
+    p?metric('Live net P&L (open position)',`<span class="${tone(net)}">${fm(net)}</span>`,`Gross ${fm(unreal)} (${pct(((p.lastPrice||p.entryPrice)/p.entryPrice-1)*100)}) · net if sold now, after ${exitCosts} · cash ${fm0(d.portfolio.cash)}`,'var(--blue)')
      :metric('Cash',fm0(d.portfolio.cash),'Fully in cash','var(--blue)'),
     metric('Realised P&L',`<span class="${tone(d.portfolio.realizedPnl)}">${fm(d.portfolio.realizedPnl)}</span>`,`Closed trades, after ${fm(closedCharges)} charges · ${d.portfolio.consecutiveLosses} losses in a row`,'var(--mint-strong)'),
     metric('Day loss / month DD',`${pct(d.gate.dailyLossPct*100)} / ${pct(d.gate.monthlyDrawdownPct*100)}`,`Limits ${pct(c.maxDailyLossPct)} / ${pct(c.maxMonthlyDrawdownPct)}`,d.gate.allowed?'var(--amber)':'var(--red)')
@@ -90,9 +91,10 @@ function renderStatus(d){
       ['Entry (avg fill)',fm(p.entryPrice),`${p.entryDate} · signal ${p.signalDate}`],
       ['Last price',fm(last),p.lastPriceAt?new Date(p.lastPriceAt).toLocaleTimeString():''],
       ['Effective stop',fm(p.effectiveStop),p.trailingActive?`${fn(c.trailingDistancePct)}% below high`:`initial −${fn(c.stopLossPct)}%`,'negative'],
-      ['Profit target',p.target!=null?fm(p.target):'None',p.target!=null?`+${fn(c.profitTargetPct)}%`:'exit on trend end or stop','positive'],
+      p.target!=null?['Profit target',fm(p.target),`+${fn(c.profitTargetPct)}%`,'positive']
+        :['Net P&L if sold now',fm(net),`after ${exitCosts} · no profit target`,tone(net),tone(net)],
       ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100),'',tone(p.highestPrice-p.entryPrice)],
-      ['Unrealised P&L',fm(unreal),`${pct((last/p.entryPrice-1)*100)} · ${fm(unrealNet)} after buy charges`,tone(unreal),tone(unreal)],
+      ['Unrealised P&L (gross)',fm(unreal),`${pct((last/p.entryPrice-1)*100)} · before charges`,tone(unreal),tone(unreal)],
       ['Planned risk',fm(p.plannedRisk),`entry charges ${fm(p.entryCharges)}`],
       brokerStopRow(p,d),
     ]);
