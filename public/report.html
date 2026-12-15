@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIFTYBEES trend backtest</title>
+<meta name="claude:search" content="A backtest report for an EMA trend-following strategy on the NIFTYBEES ETF, compared with the original rule set and with buying and holding. Readers compare equity curves, drawdowns, yearly returns, in-sample and out-of-sample results and every trade. It looks like an annual-report spread with a large vermilion equity chart and ruled figure rows. Also known as a strategy tear sheet or performance report.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Sofia+Sans+Condensed:wght@700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#120d0b);--ink:light-dark(#111111,#f3ece8);--muted:light-dark(#5c5c5c,#a89f9a);--rule:light-dark(#e4e4e4,#2c2421);--soft:light-dark(#f6f4f2,#1c1512);
+  --s1:light-dark(#e8380f,#ff5a2e);--s2:light-dark(#257de0,#338ced);--s3:light-dark(#00b894,#00a888);--neg:light-dark(#b42318,#ff8a7a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 'Instrument Sans',system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:'Sofia Sans Condensed','Arial Narrow',sans-serif;font-weight:800;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5.2vw,52px);max-width:22ch}
+h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:6px}
+p{margin:0 0 10px;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{color:var(--muted);font-size:17px;margin-top:14px}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:2px solid var(--ink);margin-top:26px}
+.figs div{padding:14px 14px 4px 0;border-right:1px solid var(--rule)}
+.figs div:last-child{border:0}
+.figs b{display:block;font:800 clamp(30px,4vw,44px)/1 'Sofia Sans Condensed',sans-serif}
+.figs span{display:block;font-size:14px;color:var(--muted);margin-top:6px}
+.hl{color:var(--s1)}
+.chart{position:relative;margin-top:18px}
+.chart svg{display:block;width:100%;overflow:visible}
+.tip{position:absolute;pointer-events:none;background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.4;box-shadow:0 6px 20px rgba(0,0,0,.12);opacity:0;white-space:nowrap;z-index:2}
+.tip i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--muted);margin-top:10px}
+.legend i{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.note{font-size:13px;color:var(--muted)}
+.soft{background:var(--soft)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px)}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:999px;padding:3px;margin:8px 0 14px}
+.seg button{font:600 15px 'Instrument Sans',sans-serif;border:0;background:none;color:var(--muted);padding:10px 16px;border-radius:999px;cursor:pointer;min-height:44px}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:2px solid var(--s1);outline-offset:2px}
+.cmp{display:grid;gap:18px}
+.metric h3{font:600 15px 'Instrument Sans',sans-serif;margin:0 0 6px}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 5.2em;gap:10px;align-items:center;font-size:14px;margin:3px 0}
+.row .bar{height:14px;border-radius:0 4px 4px 0}
+.row .v{text-align:right;font-variant-numeric:tabular-nums}
+.years{display:grid;gap:2px;font-size:13px}
+.yr{display:grid;grid-template-columns:3.2em minmax(0,1fr) minmax(0,1fr);align-items:center;gap:0}
+.yr .neg,.yr .pos{display:flex;height:16px;align-items:center;position:relative}
+.yr .neg{justify-content:flex-end;border-right:1px solid var(--muted)}
+.yr .neg span,.yr .pos span{height:7px;display:block}
+.yr .neg span{border-radius:4px 0 0 4px}.yr .pos span{border-radius:0 4px 4px 0}
+.yr .neg span+span,.yr .pos span+span{margin-top:0}
+.pair{display:flex;flex-direction:column;gap:2px;width:100%}
+.yr .neg .pair{align-items:flex-end}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:left;white-space:nowrap}
+th{font-weight:600;color:var(--muted)}
+td.n,th.n{text-align:right}
+.up{color:var(--ink)}.dn{color:var(--neg)}
+.rules td:first-child{white-space:normal}
+details{margin-top:12px}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+ul{margin:0;padding-left:20px}li{margin:4px 0;max-width:75ch}
+#status{font-size:14px;color:var(--muted)}
+@media(max-width:760px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}.figs div:nth-child(2){border-right:0}.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--muted)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band"><div class="wrap">
+  <h1 id="headline">Loading the backtest…</h1>
+  <p class="lede" id="lede">Reading the comparison data.</p>
+  <p id="status"></p>
+  <div class="figs" id="figs"></div>
+  <div class="chart" id="eqWrap"><svg id="eq" height="380" role="img" aria-labelledby="eqTitle"><title id="eqTitle">Equity over time, log scale</title></svg><div class="tip" id="eqTip"></div></div>
+  <div class="legend" id="eqLegend"></div>
+  <p class="note" id="eqNote">Log scale, so equal percentage moves look equal. Weekly closes, after charges and slippage.</p>
+</div></section>
+
+<section class="band soft"><div class="wrap">
+  <h2>Falls were less than half as deep as holding the ETF</h2>
+  <p>Drawdown is the drop from the previous high. Being in cash whenever the trend broke avoided most of 2008 and 2020.</p>
+  <div class="chart" id="ddWrap"><svg id="dd" height="220" role="img" aria-labelledby="ddTitle"><title id="ddTitle">Drawdown from previous peak</title></svg><div class="tip" id="ddTip"></div></div>
+  <div class="legend" id="ddLegend"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>It held up on data it was never tuned on</h2>
+  <p id="oosText">The rules were chosen using 2005–2015 only. 2016–2026 is the out-of-sample test.</p>
+  <div class="seg" role="group" aria-label="Starting capital"><button id="cap10" aria-pressed="true">₹10,000</button><button id="cap100" aria-pressed="false">₹1,00,000</button></div>
+  <div class="two" id="periods"></div>
+  <details><summary>All figures as a table</summary><div class="scroll"><table class="stack" id="fullTable"></table></div></details>
+</div></section>
+
+<section class="band soft"><div class="wrap two">
+  <div>
+    <h2>Year by year</h2>
+    <p>Calendar-year return of the strategy against holding NIFTYBEES. The strategy sits out falling years and gives up part of the strongest ones.</p>
+    <div class="legend" id="yrLegend"></div>
+  </div>
+  <div class="years" id="years" aria-label="Yearly returns"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What changed from the original rules</h2>
+  <p>The original rules cut every trade at +4% or after a 1.5% pullback, so a slow EMA signal never got to ride a trend. Charges then took the small wins.</p>
+  <div class="scroll"><table class="rules" id="rules"></table></div>
+</div></section>
+
+<section class="band soft"><div class="wrap">
+  <h2 id="tradesTitle">Every trade</h2>
+  <p id="tradesText"></p>
+  <div class="scroll"><table class="stack" id="trades"></table></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+  <h2>What this test does and doesn't show</h2>
+  <ul id="caveats">
+    <li>Signals use only completed daily candles; every order fills at the next session's open or on an assumed intraday path, with slippage and Indian delivery charges (brokerage, STT, exchange, SEBI, stamp duty, DP, GST).</li>
+    <li>Historical NIFTYBEES bars include freak opening-auction prints. Opens, highs and lows far from the Nifty-implied price were replaced; closes were kept.</li>
+    <li>The rules were picked from a sweep of 576 combinations, ranked on 2005–2015 only. Nearby settings (stop 3–8%, trailing 10–12%) all made 8–12% a year out of sample, so the result is not one lucky setting.</li>
+    <li>Buy-and-hold made more money over the whole period. This strategy trades some return for much shallower falls.</li>
+    <li>A backtest is not a forecast. About 55 trades over 22 years is a small sample, and markets after 2026 may not trend the same way.</li>
+  </ul>
+</div></section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const inr=x=>'₹'+Math.round(x).toLocaleString('en-IN');
+const pc=(x,d=1)=>x==null?'–':`${x.toFixed(d)}%`;
+const SERIES=[['strategy','Trend strategy','--s1'],['buyAndHold','Buy and hold NIFTYBEES','--s2'],['original','Original rules','--s3']];
+let D,cap='10000';
+const css=name=>getComputedStyle(document.body).getPropertyValue(name).trim();
+
+async function load(){
+  for(const url of ['compare.json','/api/backtest/compare']){
+    try{const r=await fetch(url);if(r.ok)return await r.json();}catch(e){}
+  }
+  throw new Error('No report data found. Run: npm run backtest:compare');
+}
+
+function header(){
+  const t=D.table[D.capital].full,s=t.strategy,b=t.buyAndHold,o=t.original;
+  $('headline').textContent=`Trend rules turned ${inr(D.capital)} into ${inr(s.finalEquity)}, with less than half the drawdown of holding ${D.symbol}`;
+  $('lede').textContent=`Backtest from ${s.startDate} to ${s.endDate} on daily candles, after charges and slippage. Holding the ETF made more (${inr(b.finalEquity)}) but fell ${pc(b.maxDrawdownPct,0)} on the way; the original rules lost money.`;
+  const figs=[[pc(s.cagrPct),`a year for the strategy, vs ${pc(b.cagrPct)} buy and hold`],[pc(s.maxDrawdownPct,0),`worst fall, vs ${pc(b.maxDrawdownPct,0)} buy and hold`],[s.sharpe.toFixed(2),`Sharpe ratio, vs ${b.sharpe.toFixed(2)} buy and hold`],[pc(o.cagrPct),'a year for the original rules']];
+  $('figs').innerHTML=figs.map(([v,l],i)=>`<div><b class="${i<3?'hl':''}">${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
+  $('eqLegend').innerHTML=SERIES.map(([,n,c])=>`<span><i style="background:var(${c})"></i>${esc(n)}</span>`).join('');
+  $('ddLegend').innerHTML=SERIES.slice(0,2).map(([,n,c])=>`<span><i style="background:var(${c})"></i>${esc(n)}</span>`).join('');
+  $('yrLegend').innerHTML=SERIES.slice(0,2).map(([,n,c])=>`<span><i style="background:var(${c})"></i>${esc(n)}</span>`).join('');
+}
+
+/** Line chart with crosshair tooltip and end labels. */
+function lineChart(svg,tip,series,{log=false,fmt,yfmt,area=false}){
+  const W=svg.clientWidth,H=+svg.getAttribute('height'),m={l:56,r:Math.min(150,W*.28),t:10,b:24};
+  const dates=series[0].pts.map(p=>p.date),n=dates.length;
+  const all=series.flatMap(s=>s.pts.map(p=>p.v));
+  let lo=Math.min(...all),hi=Math.max(...all);
+  const f=log?Math.log10:x=>x;
+  if(!log){lo=Math.min(lo,0);hi=Math.max(hi,0);}
+  const x=i=>m.l+(i/(n-1))*(W-m.l-m.r),y=v=>m.t+(1-(f(v)-f(lo))/(f(hi)-f(lo)))*(H-m.t-m.b);
+  const ticks=log?[1e4,2e4,5e4,1e5,2e5,5e5,1e6,2e6].map(v=>v*D.capital/1e4).filter(v=>v>=lo*0.95&&v<=hi*1.05):[0,-10,-20,-30,-40,-50,-60].filter(v=>v>=lo-5);
+  const years=[];dates.forEach((d,i)=>{if(i&&d.slice(0,4)!==dates[i-1].slice(0,4)&&+d.slice(0,4)%(W<560?5:2)===0)years.push([i,d.slice(0,4)])});
+  const grid=ticks.map(v=>`<line x1="${m.l}" x2="${W-m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)"/><text x="${m.l-8}" y="${y(v)+4}" text-anchor="end" font-size="12" fill="var(--muted)">${esc(yfmt(v))}</text>`).join('');
+  const xs=years.map(([i,yr])=>`<text x="${x(i)}" y="${H-4}" text-anchor="middle" font-size="12" fill="var(--muted)">${yr}</text>`).join('');
+  const paths=series.slice().reverse().map(s=>{
+    const d=s.pts.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    const fill=area?`<path d="${d}L${x(n-1)},${y(0)}L${x(0)},${y(0)}Z" fill="var(${s.c})" opacity=".12"/>`:'';
+    return `${fill}<path d="${d}" fill="none" stroke="var(${s.c})" stroke-width="${s.w||2}" stroke-linejoin="round"/>`;
+  }).join('');
+  // End labels, nudged apart so they never overlap.
+  const ends=series.map(s=>({s,yy:y(s.pts[n-1].v)})).sort((a,b)=>a.yy-b.yy);
+  for(let i=1;i<ends.length;i++)if(ends[i].yy-ends[i-1].yy<30)ends[i].yy=ends[i-1].yy+30;
+  const labels=ends.map(({s,yy})=>`<circle cx="${x(n-1)}" cy="${y(s.pts[n-1].v)}" r="4" fill="var(${s.c})" stroke="var(--bg)" stroke-width="2"/><text x="${x(n-1)+10}" y="${yy-2}" font-size="13" font-weight="600" fill="var(--ink)">${esc(s.name)}</text><text x="${x(n-1)+10}" y="${yy+13}" font-size="13" fill="var(--muted)">${esc(fmt(s.pts[n-1].v))}</text>`).join('');
+  svg.innerHTML=grid+xs+paths+labels+`<line id="${svg.id}X" y1="${m.t}" y2="${H-m.b}" stroke="var(--muted)" stroke-dasharray="3 3" opacity="0"/><rect x="${m.l}" y="0" width="${W-m.l-m.r}" height="${H}" fill="transparent"/>`;
+  const cross=svg.querySelector(`#${svg.id}X`),wrap=svg.parentElement;
+  const move=e=>{
+    const r=svg.getBoundingClientRect(),cx=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
+    const i=Math.max(0,Math.min(n-1,Math.round((cx-m.l)/(W-m.l-m.r)*(n-1))));
+    cross.setAttribute('x1',x(i));cross.setAttribute('x2',x(i));cross.setAttribute('opacity',1);
+    tip.innerHTML=`<b>${esc(dates[i])}</b><br>`+series.map(s=>`<i style="background:var(${s.c})"></i>${esc(s.name)} ${esc(fmt(s.pts[i].v))}`).join('<br>');
+    tip.style.opacity=1;const tw=tip.offsetWidth;tip.style.left=`${Math.min(Math.max(0,x(i)+12),W-tw)}px`;tip.style.top='8px';
+  };
+  const out=()=>{cross.setAttribute('opacity',0);tip.style.opacity=0};
+  svg.onmousemove=move;svg.ontouchmove=move;svg.onmouseleave=out;svg.ontouchend=out;
+}
+
+function alignCurves(keys){
+  const maps=keys.map(k=>new Map(D.curves[k].map(p=>[p.date,p.equity])));
+  const dates=D.curves.strategy.map(p=>p.date).filter(d=>maps.every(mp=>mp.has(d)));
+  return {dates,maps};
+}
+
+function drawEquity(){
+  const {dates,maps}=alignCurves(SERIES.map(s=>s[0]));
+  const series=SERIES.map(([k,name,c],i)=>({name,c,w:i===0?3:2,pts:dates.map(d=>({date:d,v:maps[i].get(d)}))}));
+  lineChart($('eq'),$('eqTip'),series,{log:true,fmt:inr,yfmt:v=>v>=1e5?`₹${(v/1e5).toLocaleString('en-IN')}L`:`₹${(v/1e3)}k`});
+}
+
+function drawDrawdown(){
+  const {dates,maps}=alignCurves(['strategy','buyAndHold']);
+  const series=[['strategy','Trend strategy','--s1'],['buyAndHold','Buy and hold','--s2']].map(([k,name,c],i)=>{
+    let peak=0;return {name,c,pts:dates.map(d=>{const v=maps[i].get(d);peak=Math.max(peak,v);return {date:d,v:(v/peak-1)*100}})};
+  });
+  lineChart($('dd'),$('ddTip'),series,{area:true,fmt:v=>`${v.toFixed(1)}%`,yfmt:v=>`${v}%`});
+}
+
+function periods(){
+  const t=D.table[cap];
+  const names={inSample:'2005–2015 · chosen on this',outOfSample:'2016–2026 · never seen'};
+  const metrics=[['cagrPct','Return a year',v=>pc(v)],['maxDrawdownPct','Worst fall',v=>pc(v,0)],['sharpe','Sharpe ratio',v=>v.toFixed(2)]];
+  $('periods').innerHTML=Object.entries(names).map(([k,label])=>{
+    const r=t[k];
+    return `<div class="cmp"><h3 style="font:800 22px 'Sofia Sans Condensed',sans-serif;margin:0">${esc(label)}</h3>`+metrics.map(([mk,ml,fmt])=>{
+      const vals=SERIES.map(([sk,sn,c])=>({sn,c,v:r[sk][mk]}));
+      const max=Math.max(...vals.map(v=>Math.abs(v.v)),0.0001);
+      return `<div class="metric"><h3>${esc(ml)}</h3>`+vals.map(v=>`<div class="row"><span>${esc(v.sn.replace(' NIFTYBEES',''))}</span><span class="bar" style="width:${Math.max(1,Math.abs(v.v)/max*100)}%;background:var(${v.c});${v.v<0?'opacity:.45':''}" title="${esc(v.sn)}: ${esc(fmt(v.v))}"></span><span class="v ${v.v<0?'dn':''}">${esc(fmt(v.v))}</span></div>`).join('')+`</div>`;
+    }).join('')+`</div>`;
+  }).join('');
+  const cols=[['Period',r=>r.p],['Rules',r=>r.n],['Final',r=>inr(r.m.finalEquity)],['A year',r=>pc(r.m.cagrPct)],['Worst fall',r=>pc(r.m.maxDrawdownPct)],['Sharpe',r=>r.m.sharpe.toFixed(2)],['Trades',r=>r.m.trades??'–'],['Win rate',r=>r.m.winRatePct!=null?pc(r.m.winRatePct,0):'–'],['Profit factor',r=>r.m.profitFactor!=null?r.m.profitFactor.toFixed(2):'–'],['Charges',r=>r.m.totalCharges!=null?inr(r.m.totalCharges):'–']];
+  const rows=[];for(const [pk,pl] of [['full','2005–2026'],['inSample','2005–2015'],['outOfSample','2016–2026']])for(const [sk,sn] of SERIES)rows.push({p:pl,n:sn,m:t[pk][sk]});
+  $('fullTable').innerHTML=`<thead><tr>${cols.map(([h],i)=>`<th class="${i>1?'n':''}">${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${cols.map(([,g],i)=>`<td class="${i>1?'n':''}">${esc(g(r))}</td>`).join('')}</tr>`).join('')}</tbody>`;
+  $('cap10').setAttribute('aria-pressed',cap==='10000');$('cap100').setAttribute('aria-pressed',cap==='100000');
+}
+
+function years(){
+  const s=D.yearly.strategy,b=D.yearly.buyAndHold,ys=Object.keys(s).filter(y=>y in b);
+  const max=Math.max(...ys.flatMap(y=>[Math.abs(s[y]),Math.abs(b[y])]));
+  const bar=(v,c,side)=>`<span style="width:${(side==='neg'?v<0:v>=0)?Math.abs(v)/max*100:0}%;background:var(${c})"></span>`;
+  $('years').innerHTML=ys.map(y=>`<div class="yr" title="${esc(y)}: strategy ${esc(pc(s[y]))}, buy and hold ${esc(pc(b[y]))}"><span>${esc(y)}</span><div class="neg"><div class="pair">${bar(s[y],'--s1','neg')}${bar(b[y],'--s2','neg')}</div></div><div class="pos"><div class="pair">${bar(s[y],'--s1','pos')}${bar(b[y],'--s2','pos')}</div></div></div>`).join('');
+}
+
+function rules(){
+  const s=D.rules.strategy,o=D.rules.original,p=x=>`${+(x*100).toFixed(2)}%`;
+  const rows=[
+    ['Entry',s.entryMode==='TREND'?`Any session after EMA ${s.emaFast} > EMA ${s.emaSlow}, with ${D.symbol} and Nifty 50 above EMA ${s.emaTrend}`:'EMA cross up',`Only the session after EMA ${o.emaFast} crosses above EMA ${o.emaSlow}, same EMA ${o.emaTrend} filters`],
+    ['Stop-loss',`${p(s.stopLossPct)} below the fill`,`${p(o.stopLossPct)} below the fill`],
+    ['Profit target',s.profitTargetEnabled?p(s.profitTargetPct):'None: exit when the trend ends',`${p(o.profitTargetPct)} above the fill`],
+    ['Trailing stop',s.trailingEnabled?`${p(s.trailingDistancePct)} below the high, from +${p(s.trailingActivationPct)}`:'Off',`${p(o.trailingDistancePct)} below the high, from +${p(o.trailingActivationPct)}`],
+    ['Trend exit',`EMA ${s.emaFast} crosses below EMA ${s.emaSlow}`,`EMA ${o.emaFast} crosses below EMA ${o.emaSlow}`],
+    ['Max holding',`${s.maxHoldingDays} sessions`,`${o.maxHoldingDays} sessions`],
+    ['Position size',`Up to ${p(s.maxAllocationPct)} of equity, risk ≤ ${p(s.maxRiskPerTradePct)}`,`Up to ${p(o.maxAllocationPct)} of equity, risk ≤ ${p(o.maxRiskPerTradePct)}`],
+    ['Risk halts',`Daily loss ${p(s.maxDailyLossPct)}, monthly drawdown ${p(s.maxMonthlyDrawdownPct)}`,`Daily loss ${p(o.maxDailyLossPct)}, monthly drawdown ${p(o.maxMonthlyDrawdownPct)}`],
+    ['Re-entry wait',`${s.reentryCooldownDays} trading days`,`${o.reentryCooldownDays} trading days`],
+  ];
+  $('rules').innerHTML=`<thead><tr><th>Rule</th><th>Trend strategy</th><th>Original rules</th></tr></thead><tbody>${rows.map(r=>`<tr>${r.map((c,i)=>`<td style="white-space:normal">${i===0?`<b>${esc(c)}</b>`:esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>`;
+}
+
+function trades(){
+  const t=D.trades,m=D.table[D.capital].full.strategy;
+  $('tradesTitle').textContent=`Every trade: ${t.length} in ${(Date.parse(m.endDate)-Date.parse(m.startDate))/31557600000|0} years`;
+  const reasons=Object.entries(m.exitReasons).map(([k,v])=>`${v} ${k.toLowerCase().replaceAll('_',' ')}`).join(', ');
+  $('tradesText').textContent=`Starting with ${inr(D.capital)}. ${pc(m.winRatePct,0)} of trades won, but the average win was far larger than the average loss (profit factor ${m.profitFactor.toFixed(2)}). Exits: ${reasons}. Charges totalled ${inr(m.totalCharges)}.`;
+  const cols=['Entry','Exit','Days','Qty','Buy','Sell','Exit reason','Net P&L','Return'];
+  $('trades').innerHTML=`<thead><tr>${cols.map((c,i)=>`<th class="${i>1&&i!==6?'n':''}">${c}</th>`).join('')}</tr></thead><tbody>${t.slice().reverse().map(x=>`<tr><td>${esc(x.entryDate)}</td><td>${esc(x.exitDate)}</td><td class="n">${esc(x.sessionsHeld)}</td><td class="n">${esc(x.quantity)}</td><td class="n">${esc(x.entryPrice.toFixed(2))}</td><td class="n">${esc(x.exitPrice.toFixed(2))}</td><td>${esc(x.exitReason.toLowerCase().replaceAll('_',' '))}${x.gapExit?' (gap)':''}</td><td class="n ${x.netPnl<0?'dn':''}">${esc(inr(x.netPnl))}</td><td class="n ${x.netPnl<0?'dn':''}">${esc(pc(x.returnPct))}</td></tr>`).join('')}</tbody>`;
+}
+
+function drawCharts(){drawEquity();drawDrawdown()}
+const eqObserver=new ResizeObserver(drawCharts);
+$('cap10').onclick=()=>{cap='10000';periods()};
+$('cap100').onclick=()=>{cap='100000';periods()};
+load().then(data=>{
+  D=data;cap=String(D.capital);
+  header();periods();years();rules();trades();
+  eqObserver.observe($('eqWrap'));
+  $('status').textContent=`Data: ${D.data.etfCandles} daily ${D.symbol} candles, ${D.data.from} to ${D.data.to}; generated ${new Date(D.generatedAt).toLocaleString()}.`;
+}).catch(e=>{$('headline').textContent='Report data not found';$('lede').textContent=e.message});
+}
+</script>
+</body>
+</html>

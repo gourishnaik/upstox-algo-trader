@@ -28,12 +28,15 @@ export interface StrategyConfig {
   liveConfirmed: boolean;
   symbol: string;
   indexInstrumentKey: string;
+  /** CROSSOVER: buy only after the EMA cross day. TREND: buy on any session the full trend condition holds. */
+  entryMode: 'CROSSOVER' | 'TREND';
   emaFast: number;
   emaSlow: number;
   emaTrend: number;
   historicalCandles: number;
   /** Fractions, e.g. 0.02 for 2 %. */
   stopLossPct: number;
+  profitTargetEnabled: boolean;
   profitTargetPct: number;
   trailingEnabled: boolean;
   trailingActivationPct: number;
@@ -105,17 +108,21 @@ class Reader {
 
 export function loadConfig(env: Env = process.env): StrategyConfig {
   const r = new Reader(env);
+  const entryRaw = r.string('ENTRY_MODE', 'CROSSOVER').toUpperCase();
+  if (!['CROSSOVER', 'TREND'].includes(entryRaw)) r.errors.push(`ENTRY_MODE=${entryRaw} must be CROSSOVER or TREND`);
   const mode: TradingMode = r.string('TRADING_MODE', 'PAPER').toUpperCase() === 'LIVE' ? 'LIVE' : 'PAPER';
   const cfg: StrategyConfig = {
     mode,
     liveConfirmed: r.raw('LIVE_TRADING_CONFIRMATION') === LIVE_CONFIRMATION_PHRASE,
     symbol: r.string('ETF_SYMBOL', 'NIFTYBEES').toUpperCase(),
     indexInstrumentKey: r.string('NIFTY_INSTRUMENT_KEY', 'NSE_INDEX|Nifty 50'),
+    entryMode: r.string('ENTRY_MODE', 'CROSSOVER').toUpperCase() === 'TREND' ? 'TREND' : 'CROSSOVER',
     emaFast: r.number('EMA_FAST', 20, { min: 2, max: 500, integer: true }),
     emaSlow: r.number('EMA_SLOW', 50, { min: 3, max: 500, integer: true }),
     emaTrend: r.number('EMA_TREND', 200, { min: 5, max: 1000, integer: true }),
     historicalCandles: r.number('HISTORICAL_CANDLES', 400, { min: 50, max: 5000, integer: true }),
     stopLossPct: r.percent('STOP_LOSS_PERCENT', 2, { min: 0.1, max: 50 }),
+    profitTargetEnabled: r.bool('PROFIT_TARGET_ENABLED', true),
     profitTargetPct: r.percent('PROFIT_TARGET_PERCENT', 4, { min: 0.1, max: 500 }),
     trailingEnabled: r.bool('TRAILING_SL_ENABLED', true),
     trailingActivationPct: r.percent('TRAILING_ACTIVATION_PERCENT', 2, { min: 0, max: 500 }),
@@ -176,8 +183,8 @@ export function describeConfig(c: StrategyConfig) {
   return [
     `mode=${c.mode}${c.mode === 'LIVE' ? (c.liveConfirmed ? ' (confirmed)' : ' (LOCKED: confirmation missing)') : ''}`,
     `symbol=${c.symbol} index=${c.indexInstrumentKey}`,
-    `EMA ${c.emaFast}/${c.emaSlow}/${c.emaTrend}`,
-    `SL=${pct(c.stopLossPct)} target=${pct(c.profitTargetPct)}`,
+    `entry=${c.entryMode} EMA ${c.emaFast}/${c.emaSlow}/${c.emaTrend}`,
+    `SL=${pct(c.stopLossPct)} target=${c.profitTargetEnabled ? pct(c.profitTargetPct) : 'off'}`,
     `trailing=${c.trailingEnabled ? `on at +${pct(c.trailingActivationPct)}, ${pct(c.trailingDistancePct)} below high` : 'off'}`,
     `maxHold=${c.maxHoldingDays}d cooldown=${c.reentryCooldownDays}d`,
     `alloc<=${pct(c.maxAllocationPct)} risk<=${pct(c.maxRiskPerTradePct)}`,

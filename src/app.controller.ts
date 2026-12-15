@@ -38,7 +38,7 @@ export class AppController {
       mode: cfg.mode, liveConfirmed: cfg.liveConfirmed, authenticated: !!this.upstox.token(), autoStart: process.env.AUTO_START === 'true',
       config: {
         summary: describeConfig(cfg), symbol: cfg.symbol, instrumentKey: key, indexInstrumentKey: cfg.indexInstrumentKey,
-        emaFast: cfg.emaFast, emaSlow: cfg.emaSlow, emaTrend: cfg.emaTrend,
+        entryMode: cfg.entryMode, profitTargetEnabled: cfg.profitTargetEnabled, emaFast: cfg.emaFast, emaSlow: cfg.emaSlow, emaTrend: cfg.emaTrend,
         stopLossPct: cfg.stopLossPct * 100, profitTargetPct: cfg.profitTargetPct * 100, trailingEnabled: cfg.trailingEnabled,
         trailingActivationPct: cfg.trailingActivationPct * 100, trailingDistancePct: cfg.trailingDistancePct * 100,
         maxHoldingDays: cfg.maxHoldingDays, reentryCooldownDays: cfg.reentryCooldownDays, maxAllocationPct: cfg.maxAllocationPct * 100,
@@ -68,6 +68,13 @@ export class AppController {
     if (!existsSync(file)) return { available: false, hint: 'Run: npm run backtest' };
     const result = JSON.parse(readFileSync(file, 'utf8'));
     return { available: true, metrics: result.metrics, options: result.options, trades: result.trades, adjustedBars: result.adjustedBars };
+  }
+
+  /** Data for /report.html: run `npm run backtest:compare` to refresh it. */
+  @Get('backtest/compare') compare() {
+    const file = join(this.store.dataDir, 'reports', 'compare.json');
+    if (!existsSync(file)) throw new BadRequestException('No comparison report yet. Run: npm run backtest:compare');
+    return JSON.parse(readFileSync(file, 'utf8'));
   }
 
   @Get('auth/login') @Redirect() login() {

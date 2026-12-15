@@ -10,7 +10,9 @@
     "start:prod": "node dist/main.js",
     "test": "jest --runInBand",
     "backtest": "ts-node --transpile-only src/backtest/cli.ts",
-    "backtest:prod": "node dist/backtest/cli.js"
+    "backtest:prod": "node dist/backtest/cli.js",
+    "backtest:sweep": "ts-node --transpile-only src/backtest/sweep.ts",
+    "backtest:compare": "ts-node --transpile-only src/backtest/compare.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

@@ -32,7 +32,7 @@ export function signalSeries(etf: Candle[], index: Candle[], cfg: StrategyConfig
       date: candleDate(c), close: c.close, emaFast: fast[i], emaSlow: slow[i], emaTrend: trend[i],
       indexClose: idx.close, indexEmaTrend: idx.emaTrend, crossUp, crossDown,
       trendValid: fast[i] > slow[i] && aboveTrend && indexAboveTrend,
-      entrySignal: crossUp && aboveTrend && indexAboveTrend,
+      entrySignal: (cfg.entryMode === 'TREND' ? fast[i] > slow[i] : crossUp) && aboveTrend && indexAboveTrend,
     };
   });
 }
@@ -70,7 +70,7 @@ export function cleanEtfBars(etf: Candle[], index: Candle[], tolerance: number):
 /** Levels set immediately after a buy, from the actual average fill price. */
 export function openLevels(fillPrice: number, cfg: StrategyConfig): PositionLevels {
   const initialStop = fillPrice * (1 - cfg.stopLossPct);
-  return { initialStop, target: fillPrice * (1 + cfg.profitTargetPct), highestPrice: fillPrice, trailingActive: false, effectiveStop: initialStop };
+  return { initialStop, target: cfg.profitTargetEnabled ? fillPrice * (1 + cfg.profitTargetPct) : undefined, highestPrice: fillPrice, trailingActive: false, effectiveStop: initialStop };
 }
 
 export interface LevelUpdate { levels: PositionLevels; changed: boolean; activatedNow: boolean; stopRaisedBy: number; }
@@ -100,7 +100,7 @@ export function updateLevels(current: PositionLevels, price: number, entryPrice:
 export function priceExitReason(levels: PositionLevels, price: number): ExitReason | undefined {
   if (!(price > 0)) return undefined;
   if (price <= levels.effectiveStop) return levels.trailingActive && levels.effectiveStop > levels.initialStop ? 'TRAILING_STOP' : 'STOP_LOSS';
-  if (price >= levels.target) return 'PROFIT_TARGET';
+  if (levels.target !== undefined && price >= levels.target) return 'PROFIT_TARGET';
   return undefined;
 }
 
@@ -204,7 +204,7 @@ export function entryBlockers(i: EntryInput): string[] {
   if (!s) reasons.push('No indicator signal available');
   else {
     if (s.date !== i.previousSession) reasons.push(`Latest completed candle is ${s.date}, expected ${i.previousSession} (stale data or no signal for this session)`);
-    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`);
+    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is above' : 'is not above') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`);
     if (s.date === i.lastEntrySignalDate) reasons.push(`The ${s.date} signal was already used`);
     if (i.lastExitDate && s.date <= i.lastExitDate) reasons.push(`Signal ${s.date} is not newer than the last exit ${i.lastExitDate}; a fresh signal is required`);
     if (s.entrySignal) {

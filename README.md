@@ -92,6 +92,35 @@ position is about ₹2,500, so the fixed ₹20 brokerage per order plus the DP c
 costs about 2.8% per round trip, more than half the 4% target. Over the same period, holding
 NIFTYBEES returned 12.7% CAGR with a 60% max drawdown.
 
+### Trend profile (the values in `.env.example`)
+
+The code defaults above are the original specification. `.env.example` ships a different
+profile, chosen by a parameter sweep (`npm run backtest:sweep`) ranked on 2005–2015 only and
+then checked on 2016–2026:
+
+```
+ENTRY_MODE=TREND                 # buy whenever EMA20 > EMA50 and both trend filters hold
+STOP_LOSS_PERCENT=3
+PROFIT_TARGET_ENABLED=false      # let winners run
+TRAILING_ACTIVATION_PERCENT=5
+TRAILING_SL_PERCENT=12
+MAX_HOLDING_DAYS=250
+MAX_POSITION_ALLOCATION_PERCENT=100
+MAX_RISK_PER_TRADE_PERCENT=3
+MAX_MONTHLY_DRAWDOWN_PERCENT=6
+```
+
+| Period | Capital | CAGR | Max DD | Sharpe | Buy & hold CAGR / DD |
+| --- | --- | --- | --- | --- | --- |
+| 2005–2026 (full) | ₹10,000 | 9.17% | 27.9% | 0.77 | 12.72% / 59.7% |
+| 2005–2015 (in-sample) | ₹10,000 | 7.64% | 27.9% | 0.57 | 12.84% / 59.7% |
+| 2016–2026 (out-of-sample) | ₹10,000 | 10.21% | 19.3% | 1.09 | 12.59% / 36.3% |
+| 2016–2026 (out-of-sample) | ₹1,00,000 | 11.05% | 18.0% | 1.17 | — |
+
+Full period at ₹10,000: 54 trades, 44% win rate, profit factor 3.16, final ₹68,558 (buy and
+hold: ₹1,38,441). It earns less than holding the ETF but with less than half the drawdown.
+`npm run backtest:compare` writes `data/reports/compare.json`, shown at `/report.html`.
+
 ## Reliability
 
 - **Restarts**: state is written atomically after every change. The open position keeps its

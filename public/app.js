@@ -27,8 +27,8 @@ async function request(url,options){const r=await fetch(url,options);const body=
 
 /** Horizontal scale from stop to target with price and high markers. */
 function levelBar(p,price){
-  const lo=Math.min(p.initialStop,p.effectiveStop,price)*0.998,hi=Math.max(p.target,p.highestPrice,price)*1.002,at=x=>`${((x-lo)/(hi-lo)*100).toFixed(2)}%`;
-  const marks=[['stop',p.effectiveStop,`Stop ${fn(p.effectiveStop)}`],['target',p.target,`Target ${fn(p.target)}`],['',p.entryPrice,`Entry ${fn(p.entryPrice)}`],['high',p.highestPrice,`High ${fn(p.highestPrice)}`],['price',price,`Now ${fn(price)}`]];
+  const lo=Math.min(p.initialStop,p.effectiveStop,price)*0.998,hi=Math.max(p.target??p.highestPrice,p.highestPrice,price)*1.002,at=x=>`${((x-lo)/(hi-lo)*100).toFixed(2)}%`;
+  const marks=[['stop',p.effectiveStop,`Stop ${fn(p.effectiveStop)}`],...(p.target!=null?[['target',p.target,`Target ${fn(p.target)}`]]:[]),['',p.entryPrice,`Entry ${fn(p.entryPrice)}`],['high',p.highestPrice,`High ${fn(p.highestPrice)}`],['price',price,`Now ${fn(price)}`]];
   if(p.effectiveStop>p.initialStop)marks.push(['',p.initialStop,`Initial ${fn(p.initialStop)}`]);
   return `<div class="level-bar">${marks.map(([cls,x,label])=>`<i class="${cls}" style="left:${at(x)}"><b>${escapeHtml(label)}</b></i>`).join('')}</div>`;
 }
@@ -42,7 +42,7 @@ function renderStatus(d){
   $('connectionBadge').innerHTML=`<i></i>${connected?'Upstox connected':'Broker disconnected'}`;
   const price=d.market.etf?.price;
   $('gate').textContent=p?`Holding ${fn(p.quantity)} ${p.symbol}`:stopped?'Emergency stop: entries blocked':!d.gate.allowed?'Entries blocked by risk limits':`Watching ${c.symbol} for a buy signal`;
-  $('auth').textContent=!connected?'Connect Upstox: market data, monitoring and orders need a live session.':!d.autoStart?'AUTO_START is off: nothing is monitored or traded.':p?`Stop ${fn(p.effectiveStop)}${p.trailingActive?' (trailing)':''} · target ${fn(p.target)} · monitored every few seconds during market hours`:d.entryBlockers.length?d.entryBlockers[0]:`A buy is allowed in the ${c.buyWindow} window.`;
+  $('auth').textContent=!connected?'Connect Upstox: market data, monitoring and orders need a live session.':!d.autoStart?'AUTO_START is off: nothing is monitored or traded.':p?`Stop ${fn(p.effectiveStop)}${p.trailingActive?' (trailing)':''}${p.target!=null?` · target ${fn(p.target)}`:''} · monitored every few seconds during market hours`:d.entryBlockers.length?d.entryBlockers[0]:`A buy is allowed in the ${c.buyWindow} window.`;
   $('connect').hidden=connected;
   $('stopButton').hidden=d.portfolio.emergencyStop;
   $('resumeButton').hidden=!d.portfolio.emergencyStop;
@@ -67,7 +67,7 @@ function renderStatus(d){
       ['Entry (avg fill)',fm(p.entryPrice),`${p.entryDate} · signal ${p.signalDate}`],
       ['Last price',fm(last),p.lastPriceAt?new Date(p.lastPriceAt).toLocaleTimeString():''],
       ['Effective stop',fm(p.effectiveStop),p.trailingActive?`${fn(c.trailingDistancePct)}% below high`:`initial −${fn(c.stopLossPct)}%`,'negative'],
-      ['Profit target',fm(p.target),`+${fn(c.profitTargetPct)}%`,'positive'],
+      ['Profit target',p.target!=null?fm(p.target):'None',p.target!=null?`+${fn(c.profitTargetPct)}%`:'exit on trend end or stop','positive'],
       ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100)],
       ['Unrealised P&L',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,pct((last/p.entryPrice-1)*100)],
       ['Planned risk',fm(p.plannedRisk),`entry charges ${fm(p.entryCharges)}`],
@@ -92,9 +92,9 @@ function renderStatus(d){
   ]):empty('No signal yet: it is computed from completed daily candles once Upstox is connected.');
 
   $('rules').innerHTML=`
-    <p><b>Buy</b> the session after EMA ${c.emaFast} crosses above EMA ${c.emaSlow}, with ${escapeHtml(c.symbol)} and Nifty 50 above their EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
+    <p><b>Buy</b> the session after ${c.entryMode==='TREND'?`a day with EMA ${c.emaFast} above EMA ${c.emaSlow}`:`EMA ${c.emaFast} crosses above EMA ${c.emaSlow}`}, with ${escapeHtml(c.symbol)} and Nifty 50 above their EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
     <p><b>Size</b> ≤ ${fn(c.maxAllocationPct)}% of equity and ≤ ${fn(c.maxRiskPerTradePct)}% of equity at risk; cash only, no leverage; one position at a time.</p>
-    <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, target ${fn(c.profitTargetPct)}% above; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
+    <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, ${c.profitTargetEnabled?`target ${fn(c.profitTargetPct)}% above`:'no fixed target'}; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
     <p><b>Exit</b> on stop, trailing stop, target, EMA ${c.emaFast}/${c.emaSlow} cross down (checked from ${escapeHtml(c.indicatorExitTime)}), or after ${c.maxHoldingDays} sessions.</p>
     <p><b>Re-enter</b> only on a fresh signal after ${c.reentryCooldownDays} trading days. <b>Halt</b> new buys at ${fn(c.maxDailyLossPct)}% daily loss or ${fn(c.maxMonthlyDrawdownPct)}% monthly drawdown.</p>`;
 
@@ -128,7 +128,7 @@ async function loadBacktest(){
     const r=await request('/api/backtest/latest');
     if(!r.available){$('backtest').innerHTML=empty('No backtest yet. Run: npm run backtest   (Docker: docker compose exec trader npm run backtest)');return}
     const m=r.metrics,f=x=>Number.isFinite(x)?x.toFixed(2):'∞';
-    $('backtest').innerHTML=kv([
+    $('backtest').innerHTML=`<p class="supporting" style="margin-bottom:14px"><a class="button" href="/report.html" target="_blank" rel="noopener">Open the full comparison report</a></p>`+kv([
       ['Period',`${m.startDate} → ${m.endDate}`,`${m.years.toFixed(1)} years`],
       ['Net profit',`<span class="${tone(m.netProfit)}">${fm0(m.netProfit)}</span>`,`${f(m.netProfitPct)}% on ${fm0(m.initialCapital)}`],
       ['CAGR',`${f(m.cagrPct)}%`,`buy & hold ${f(m.benchmark.buyAndHoldCagrPct)}%`],

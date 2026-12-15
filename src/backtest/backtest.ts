@@ -25,7 +25,7 @@ export interface BacktestTrade {
   entryPrice: number;
   exitPrice: number;
   initialStop: number;
-  target: number;
+  target?: number;
   highestPrice: number;
   finalStop: number;
   trailingActivated: boolean;
@@ -82,7 +82,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
       if (reason) { close(i, to, reason, true); return true; }
     } else if (to < from && to <= p.levels.effectiveStop) {
       close(i, Math.min(from, p.levels.effectiveStop), priceExitReason(p.levels, p.levels.effectiveStop)!, false); return true;
-    } else if (to > from && to >= p.levels.target) {
+    } else if (to > from && p.levels.target !== undefined && to >= p.levels.target) {
       close(i, Math.max(from, p.levels.target), 'PROFIT_TARGET', false); return true;
     }
     p.levels = updateLevels(p.levels, to, p.entryPrice, cfg).levels;

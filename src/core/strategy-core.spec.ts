@@ -65,6 +65,16 @@ describe('indicators and signals', () => {
     expect(up.entrySignal).toBe(false);
   });
 
+  it('ENTRY_MODE=TREND signals on every session the full trend holds, not only the cross day', () => {
+    const trend = cfg({ EMA_FAST: '2', EMA_SLOW: '4', EMA_TREND: '6', HISTORICAL_CANDLES: '50', ENTRY_MODE: 'TREND' });
+    const etf = candles(closes), index = candles(closes.map(c => c * 100));
+    const cross = signalSeries(etf, index, small).filter(s => s?.entrySignal).length;
+    const series = signalSeries(etf, index, trend);
+    expect(series.filter(s => s?.entrySignal).length).toBeGreaterThan(cross);
+    for (const s of series) if (s) expect(s.entrySignal).toBe(s.trendValid);
+    expect(() => cfg({ ENTRY_MODE: 'SOMETIMES' })).toThrow(/ENTRY_MODE/);
+  });
+
   it('never looks ahead: each snapshot is identical when computed without later candles', () => {
     const etf = candles(closes), index = candles(closes.map(c => c * 100));
     const full = signalSeries(etf, index, small);
@@ -117,6 +127,14 @@ describe('stop-loss, target and trailing stop', () => {
     expect(priceExitReason(l, 104)).toBe('PROFIT_TARGET');
     const trailed = updateLevels(l, 103, 100, c).levels;
     expect(priceExitReason(trailed, 101.4)).toBe('TRAILING_STOP');
+  });
+
+  it('has no target when PROFIT_TARGET_ENABLED=false, and the level survives JSON', () => {
+    const noTarget = cfg({ PROFIT_TARGET_ENABLED: 'false' });
+    const l = JSON.parse(JSON.stringify(openLevels(100, noTarget)));
+    expect(l.target).toBeUndefined();
+    expect(priceExitReason(l, 150)).toBeUndefined();
+    expect(priceExitReason(l, 98)).toBe('STOP_LOSS');
   });
 
   it('does not trail when TRAILING_SL_ENABLED=false', () => {

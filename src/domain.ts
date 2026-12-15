@@ -11,8 +11,8 @@ export type ExitReason = 'STOP_LOSS' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_
 export interface PositionLevels {
   /** Fixed: STOP_LOSS_PERCENT below the actual average fill price. */
   initialStop: number;
-  /** Fixed: PROFIT_TARGET_PERCENT above the actual average fill price. */
-  target: number;
+  /** Fixed: PROFIT_TARGET_PERCENT above the actual average fill price; absent when PROFIT_TARGET_ENABLED=false. */
+  target?: number;
   /** Highest market price observed since entry (starts at the fill price). */
   highestPrice: number;
   trailingActive: boolean;
