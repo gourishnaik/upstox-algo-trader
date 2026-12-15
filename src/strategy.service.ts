@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { BrokerStopService } from './broker-stop.service';
 import { loadConfig, ORDER_TAG_PREFIX, STRATEGY_ID } from './config';
-import { istDate, istTime, previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './core/calendar';
+import { addDays, istDate, istTime, previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './core/calendar';
 import { entryBlockers, indicatorExitReason, lossLimitStop, openLevels, priceExitReason, sizeEntry, updateLevels } from './core/strategy-core';
 import { estimateCharges } from './core/charges';
 import { ExitReason, OrderRecord, Position, QuoteSnapshot } from './domain';
@@ -86,7 +86,8 @@ export class StrategyService {
     const held = this.position();
     if (held && cfg.exchange === 'MCX' && held.instrumentKey !== this.marketData.etfKey()) await this.rollPosition(held, quote, now);
     const position = this.position();
-    if (position && !quote.suspect && position.instrumentKey === this.marketData.etfKey()) await this.monitorPosition(position, quote.etf.price, now);
+    if (position && cfg.exchange === 'MCX' && position.instrumentKey !== this.marketData.etfKey()) await this.guardUnrolled(position, now);
+    else if (position && !quote.suspect && position.instrumentKey === this.marketData.etfKey()) await this.monitorPosition(position, quote.etf.price, now);
     this.risk.track(now);
 
     if (this.position() && time >= cfg.indicatorExitTime) await this.checkIndicatorExit(now);
@@ -280,7 +281,8 @@ export class StrategyService {
       this.store.updateBook(b => {
         let p = b.positions.find(x => x.status === 'OPEN' && x.strategy === STRATEGY_ID);
         if (!p) {
-          p = { id: randomUUID(), strategy: STRATEGY_ID, symbol: o.symbol, instrumentKey: o.instrumentKey, status: 'OPEN', quantity: 0, entryQuantity: 0, entryPrice: price, entryDate: date, entryTime: now.toISOString(), signalDate: entry?.signalDate || b.portfolio.lastEntrySignalDate || '', entryCharges: 0, plannedRisk: entry?.plannedRisk || 0, ...openLevels(price, cfg) };
+          const held = this.store.get().contract;
+          p = { id: randomUUID(), strategy: STRATEGY_ID, symbol: o.symbol, instrumentKey: o.instrumentKey, contractExpiry: cfg.exchange === 'MCX' && held?.instrumentKey === o.instrumentKey ? held.expiry : undefined, status: 'OPEN', quantity: 0, entryQuantity: 0, entryPrice: price, entryDate: date, entryTime: now.toISOString(), signalDate: entry?.signalDate || b.portfolio.lastEntrySignalDate || '', entryCharges: 0, plannedRisk: entry?.plannedRisk || 0, ...openLevels(price, cfg) };
           b.positions.unshift(p);
         }
         const totalQty = p.quantity + quantity;
@@ -355,6 +357,7 @@ export class StrategyService {
     this.store.updateBook(b => {
       const x = b.positions.find(y => y.id === p.id)!;
       x.instrumentKey = to;
+      x.contractExpiry = contract?.instrumentKey === to ? contract.expiry : undefined;
       x.entryPrice += shift; x.initialStop += shift; x.effectiveStop += shift; x.highestPrice += shift;
       if (x.target !== undefined) x.target += shift;
       x.entryCharges += charges;
@@ -363,6 +366,27 @@ export class StrategyService {
       b.portfolio.totalCharges += charges;
     });
     this.store.log('TRADE', 'roll', `ROLLED ${q} ${p.symbol} from ${from} (sold ${f2(sellFill)}) to ${contract?.tradingSymbol || to} (bought ${f2(buyFill)}); spread ${f2(shift)}/unit, charges ${f2(charges)}. Levels shifted by ${f2(shift)}: stop ${f2(this.position()?.effectiveStop)}`, { from, to, sellFill, buyFill, charges });
+  }
+
+  /**
+   * MCX position still in the old contract because the roll could not be done yet. Its stops keep
+   * running on the held contract's own price, and from the day before that contract's expiry it is
+   * sold (CONTRACT_ROLL) rather than carried into expiry or delivery.
+   */
+  async guardUnrolled(p: Position, now = new Date()) {
+    let price: number | undefined;
+    try { price = (await this.upstox.quotes([p.instrumentKey]))[p.instrumentKey]?.price; }
+    catch (error) { this.logOnce(`unrolled-quote-${p.id}`, 'ERROR', 'roll', `No quote for the held contract ${p.instrumentKey} (${(error as Error).message}); its stop cannot be checked`); }
+    if (price && price > 0) await this.monitorPosition(p, price, now);
+    const held = this.position();
+    if (!held || held.instrumentKey !== p.instrumentKey) return;
+    const today = istDate(now);
+    if (!held.contractExpiry) { this.logOnce(`unrolled-expiry-${p.id}`, 'WARN', 'roll', `Expiry of the held contract ${p.instrumentKey} is unknown; roll it or exit manually before it expires`); return; }
+    const lastSafeDay = addDays(held.contractExpiry, -1);
+    if (today >= lastSafeDay) {
+      this.logOnce(`unrolled-exit-${p.id}`, 'WARN', 'roll', `Roll of ${p.instrumentKey} still not done and it expires ${held.contractExpiry}: selling the position instead`);
+      await this.exit('CONTRACT_ROLL', price || held.lastPrice || held.entryPrice, now, true);
+    }
   }
 
   /**

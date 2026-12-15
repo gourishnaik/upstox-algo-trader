@@ -242,7 +242,7 @@ export function entryBlockers(i: EntryInput): string[] {
   if (!s) reasons.push('No indicator signal available');
   else {
     if (s.date < i.previousSession) reasons.push(`Latest completed candle is ${s.date}, expected ${i.previousSession} (stale data or no signal for this session)`);
-    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is above' : 'is not above') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}${i.cfg.indexSelf ? '' : `; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`}`);
+    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is' : 'is not') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}${i.cfg.indexSelf ? '' : `; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`}`);
     if (s.date === i.lastEntrySignalDate) reasons.push(`The ${s.date} signal was already used`);
     if (i.lastExitDate && s.date <= i.lastExitDate) reasons.push(`Signal ${s.date} is not newer than the last exit ${i.lastExitDate}; a fresh signal is required`);
     if (s.entrySignal) {

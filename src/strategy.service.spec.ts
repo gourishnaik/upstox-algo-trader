@@ -179,6 +179,50 @@ describe('paper trading engine', () => {
   });
 });
 
+describe('MCX contract roll safety (paper)', () => {
+  const OLD = 'MCX_FO|1', NEXT = 'MCX_FO|2';
+  const contract = (key: string, expiry: string) => ({ symbol: 'NIFTYBEES', instrumentKey: key, tradingSymbol: `FUT ${expiry}`, expiry, lotSize: 1 });
+  function mcx(quotes: (keys: string[]) => Promise<Record<string, { price: number }>>) {
+    process.env.EXCHANGE = 'MCX';
+    const upstox: any = { quotes: jest.fn(quotes) };
+    const t = build(new StoreService(), upstox);
+    let key = OLD;
+    t.marketData.etfKey = () => key;
+    t.store.update(s => { s.contract = contract(OLD, '2026-12-31'); });
+    // The next contract becomes the traded one, but the held position cannot be rolled yet.
+    const switchContract = () => { key = NEXT; t.store.update(s => { s.contract = contract(NEXT, '2027-01-29'); }); };
+    return { ...t, upstox, switchContract };
+  }
+  afterEach(() => { delete process.env.EXCHANGE; });
+
+  it('records the held contract expiry and keeps checking its stop while a roll is postponed', async () => {
+    let oldPrice = 290;
+    const { store, strategy, marketData, switchContract } = mcx(async () => ({ [OLD]: { price: oldPrice } }));
+    await strategy.onTick(at('10:00'));
+    expect(strategy.position()).toMatchObject({ instrumentKey: OLD, contractExpiry: '2026-12-31' });
+    switchContract();
+    // The next contract's quote is stale, so the roll stays postponed throughout.
+    marketData.quote = jest.fn(async () => ({ etf: { price: 291, fetchedAt: '' }, index: { price: 25950, fetchedAt: '' }, ageSeconds: 999, stale: true, deviation: 0, suspect: false }));
+    await strategy.onTick(at('12:00', '2026-12-28'));
+    expect(strategy.position()).toMatchObject({ instrumentKey: OLD });
+    oldPrice = 280; // below the 2% stop of 285.18, priced on the held contract
+    await strategy.onTick(at('12:10', '2026-12-28'));
+    expect(strategy.position()).toBeUndefined();
+    expect(store.book().positions[0]).toMatchObject({ status: 'CLOSED', exitReason: 'STOP_LOSS', instrumentKey: OLD });
+  });
+
+  it('sells an unrolled position the day before its contract expires instead of carrying it', async () => {
+    const { store, strategy, switchContract } = mcx(async () => { throw new BrokerError('quote down', 503); });
+    await strategy.onTick(at('10:00'));
+    switchContract();
+    await strategy.onTick(at('12:00', '2026-12-29'));
+    expect(strategy.position()).toMatchObject({ instrumentKey: OLD }); // two days left: keep trying to roll
+    await strategy.onTick(at('12:00', '2026-12-30'));
+    expect(strategy.position()).toBeUndefined();
+    expect(store.book().positions[0]).toMatchObject({ status: 'CLOSED', exitReason: 'CONTRACT_ROLL' });
+  });
+});
+
 describe('safety controls (paper)', () => {
   it('sells when equity reaches the daily loss limit if EXIT_ON_DAILY_LOSS_LIMIT is on', async () => {
     Object.assign(process.env, { STOP_LOSS_PERCENT: '20', MAX_RISK_PER_TRADE_PERCENT: '10', EXIT_ON_DAILY_LOSS_LIMIT: 'true', MAX_DAILY_LOSS_PERCENT: '2' });

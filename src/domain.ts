@@ -42,6 +42,8 @@ export interface Position extends PositionLevels {
   strategy: string;
   symbol: string;
   instrumentKey: string;
+  /** MCX: expiry (IST date) of the contract held, so an unrolled position is never carried into expiry. */
+  contractExpiry?: string;
   status: 'OPEN' | 'CLOSED';
   quantity: number;
   /** Quantity originally bought; differs from `quantity` after a partial exit. */
