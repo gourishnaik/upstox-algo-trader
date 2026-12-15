@@ -146,6 +146,32 @@ together with the alternatives below.
 - The loss-limit levels were chosen on 2005–2015 and left 2016–2026 unchanged; nearby values
   (monthly 10–15%, daily 4–5%) behave alike, while monthly 8% or daily ≤ 2% are clearly worse.
 
+### ADX filter and ATR stops (optional, off by default)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `ADX_MIN` | 0 (off) | Buy only when ADX of the signal candle is at least this. |
+| `ADX_PERIOD` | 14 | ADX period (Wilder). |
+| `ATR_STOP_MULTIPLIER` | 0 (off) | Initial stop this many ATRs below the fill, instead of `STOP_LOSS_PERCENT`. Sizing uses the same distance. |
+| `ATR_TRAILING_MULTIPLIER` | 0 (off) | Trailing stop this many ATRs below the high, instead of `TRAILING_SL_PERCENT`. ATR comes from the latest completed candle; the stop still only moves up. |
+| `ATR_PERIOD` | 14 | ATR period (Wilder). |
+
+ATR is taken as a fraction of the signal close, so it also applies when signals come from the
+proxy series. Without enough history for ATR, the percentage stops apply.
+
+GOLDPETAL research backtest (proxy COMEX gold x USD-INR, ₹1,29,889, whole 1 g lots, all costs,
+monthly roll costs; 3,456 combinations ranked on 2004–2015, then checked on 2016–2026):
+
+| Configuration | 2004–2015 CAGR / DD | 2016–2026 CAGR / DD | Full Sharpe |
+| --- | --- | --- | --- |
+| Current (2.5% risk, 5% stop, 12% trail) | 1.52% / 18.7% | 5.35% / 14.4% | 0.47 |
+| `ADX_MIN=25`, `ATR_STOP_MULTIPLIER=3`, `ATR_TRAILING_MULTIPLIER=8` | 3.24% / 13.2% | 5.79% / 10.8% | 0.60 |
+| The same with `MAX_RISK_PER_TRADE_PERCENT=1.5` | 2.43% / 9.6% | 4.11% / 6.8% | 0.65 |
+
+About two trades a year, so the profit factors behind these numbers rest on few winners; the
+combination was picked after the one-change-at-a-time results for both periods were seen.
+Proxy data, not MCX contract history.
+
 ## Reliability
 
 - **Restarts**: state is written atomically after every change. The open position keeps its

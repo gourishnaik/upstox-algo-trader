@@ -55,6 +55,8 @@ export interface Position extends PositionLevels {
   signalDate: string;
   entryCharges: number;
   plannedRisk: number;
+  /** ATR fraction of the signal the position was bought on (ATR initial stop; trailing fallback). */
+  entryAtrPct?: number;
   exitPrice?: number;
   exitDate?: string;
   exitTime?: string;
@@ -109,6 +111,9 @@ export interface DailySignal {
   indexEmaTrend: number;
   crossUp: boolean;
   crossDown: boolean;
+  /** ATR(ATR_PERIOD) as a fraction of the close, and ADX(ADX_PERIOD); NaN before warm-up. */
+  atrPct?: number;
+  adx?: number;
   /** EMA fast above slow, close above EMA trend, index above its EMA trend. */
   trendValid: boolean;
   entrySignal: boolean;

@@ -3,8 +3,8 @@ import { Candle, DailySignal } from '../domain';
 import { candles } from './test-helpers';
 import { previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './calendar';
 import { estimateCharges } from './charges';
-import { ema } from './indicators';
-import { brokerStopTrigger, cleanEtfBars, entryBlockers, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, trackingDeviation, updateLevels } from './strategy-core';
+import { atrAdx, ema } from './indicators';
+import { brokerStopTrigger, cleanEtfBars, entryBlockers, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, stopConfig, trackingDeviation, updateLevels } from './strategy-core';
 
 const cfg = (env: Record<string, string> = {}) => loadConfig(env);
 
@@ -332,5 +332,58 @@ describe('breakeven stop, entry gap and spread filters', () => {
   });
   it('refuses live trading on MCX', () => {
     expect(() => cfg({ EXCHANGE: 'MCX', TRADING_MODE: 'LIVE' })).toThrow(ConfigError);
+  });
+});
+
+describe('ADX filter and ATR stops (off by default)', () => {
+  /** Bars with a fixed high-low range around each close. */
+  const ranged = (closes: number[], range: number) => candles(closes).map(c => ({ ...c, open: c.close, high: c.close + range / 2, low: c.close - range / 2 }));
+
+  it('is off unless configured', () => {
+    const c = cfg();
+    expect(c).toMatchObject({ adxMin: 0, adxPeriod: 14, atrPeriod: 14, atrStopMultiplier: 0, atrTrailingMultiplier: 0 });
+    expect(stopConfig(c, 0.01)).toBe(c);
+  });
+  it('computes Wilder ATR and ADX without look-ahead', () => {
+    const bars = ranged(Array.from({ length: 40 }, (_, i) => 100 + i), 2);
+    const { atr, adx } = atrAdx(bars, 5);
+    expect(atr.slice(0, 5).every(Number.isNaN)).toBe(true);
+    expect(atr[5]).toBeCloseTo(2); // steady +1 a day with a 2-point range: true range is 2
+    expect(adx.slice(0, 9).every(Number.isNaN)).toBe(true);
+    expect(adx[9]).toBeCloseTo(100); // only up-moves: +DI 50, -DI 0
+    const partial = atrAdx(bars.slice(0, 20), 5);
+    expect(partial.atr[19]).toBeCloseTo(atr[19]);
+    expect(partial.adx[19]).toBeCloseTo(adx[19]);
+  });
+  it('blocks the buy signal while ADX is below ADX_MIN', () => {
+    const closes = Array.from({ length: 60 }, (_, i) => 100 + i + (i % 2 ? 3 : -3)); // rising but choppy
+    const env = { EMA_FAST: '2', EMA_SLOW: '4', EMA_TREND: '6', ENTRY_MODE: 'TREND', ADX_PERIOD: '5' };
+    const bars = ranged(closes, 4);
+    const free = signalSeries(bars, bars, cfg(env)).filter(s => s?.entrySignal).length;
+    const strict = signalSeries(bars, bars, cfg({ ...env, ADX_MIN: '99' }));
+    expect(free).toBeGreaterThan(0);
+    expect(strict.filter(s => s?.entrySignal).length).toBe(0);
+    const last = strict[strict.length - 1]!;
+    expect(last.adx).toBeLessThan(99);
+    const reasons = entryBlockers({ signal: last, previousSession: last.date, hasOpenPosition: false, sessionsSinceExit: 99, etfPrice: last.close, indexPrice: last.close, risk: riskGate({ equity: 1, dayStartEquity: 1, monthPeakEquity: 1, emergencyStop: false, cfg: cfg(env) }), cfg: cfg({ ...env, ADX_MIN: '99' }) });
+    expect(reasons.join(' ')).toMatch(/ADX [\d.]+ < 99/);
+  });
+  it('places the initial stop and sizes the trade from ATR', () => {
+    const c = cfg({ STOP_LOSS_PERCENT: '5', MAX_RISK_PER_TRADE_PERCENT: '1', MAX_POSITION_ALLOCATION_PERCENT: '100', ATR_STOP_MULTIPLIER: '3' });
+    const atrCfg = stopConfig(c, 0.01);
+    expect(atrCfg.stopLossPct).toBeCloseTo(0.03);
+    expect(openLevels(100, atrCfg).initialStop).toBeCloseTo(97);
+    const pct = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c }), atr = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: atrCfg });
+    expect(atr.quantity).toBeGreaterThan(pct.quantity); // tighter stop, same rupee risk
+    expect(atr.plannedRisk).toBeLessThanOrEqual(1000);
+    expect(stopConfig(c, Number.NaN)).toBe(c); // no ATR yet: the percentage stop applies
+  });
+  it('trails by ATR below the high and never lowers the stop', () => {
+    const c = cfg({ STOP_LOSS_PERCENT: '5', TRAILING_ACTIVATION_PERCENT: '5', TRAILING_SL_PERCENT: '12', ATR_TRAILING_MULTIPLIER: '8' });
+    let l = openLevels(100, c);
+    l = updateLevels(l, 110, 100, stopConfig(c, undefined, 0.01)).levels;
+    expect(l.effectiveStop).toBeCloseTo(110 * 0.92);
+    l = updateLevels(l, 109, 100, stopConfig(c, undefined, 0.02)).levels; // wider ATR later: stop stays
+    expect(l.effectiveStop).toBeCloseTo(110 * 0.92);
   });
 });

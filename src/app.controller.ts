@@ -54,6 +54,7 @@ export class AppController {
         maxRiskPerTradePct: cfg.maxRiskPerTradePct * 100, maxDailyLossPct: cfg.maxDailyLossPct * 100, maxMonthlyDrawdownPct: cfg.maxMonthlyDrawdownPct * 100,
         exitOnDailyLossLimit: cfg.exitOnDailyLossLimit, exitOnMonthlyDrawdownLimit: cfg.exitOnMonthlyDrawdownLimit,
         brokerStopEnabled: cfg.brokerStopEnabled, brokerStopBufferPct: cfg.brokerStopBufferPct * 100,
+        adxMin: cfg.adxMin, adxPeriod: cfg.adxPeriod, atrPeriod: cfg.atrPeriod, atrStopMultiplier: cfg.atrStopMultiplier, atrTrailingMultiplier: cfg.atrTrailingMultiplier,
         buyWindow: `${cfg.buyWindowStart}–${cfg.buyWindowEnd} IST`, indicatorExitTime: cfg.indicatorExitTime,
       },
       market: { etf: etfQuote, index: indexQuote, today: istDate(), signalFresh: this.marketData.signalFresh() },

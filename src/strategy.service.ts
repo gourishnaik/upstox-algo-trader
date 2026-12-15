@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { BrokerStopService } from './broker-stop.service';
 import { loadConfig, ORDER_TAG_PREFIX, STRATEGY_ID } from './config';
 import { addDays, istDate, istTime, previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './core/calendar';
-import { entryBlockers, indicatorExitReason, lossLimitStop, openLevels, priceExitReason, sizeEntry, updateLevels } from './core/strategy-core';
+import { entryBlockers, indicatorExitReason, lossLimitStop, openLevels, priceExitReason, sizeEntry, stopConfig, updateLevels } from './core/strategy-core';
 import { estimateCharges } from './core/charges';
 import { ExitReason, OrderRecord, Position, QuoteSnapshot } from './domain';
 import { DuplicateOrderError, ExecutionService, isFinal } from './execution.service';
@@ -97,7 +97,8 @@ export class StrategyService {
   /** Updates highest price / trailing stop, persists them, and exits on stop or target. */
   async monitorPosition(position: Position, price: number, now = new Date()) {
     const cfg = loadConfig();
-    const update = updateLevels(position, price, position.entryPrice, cfg);
+    // ATR trailing distance from the latest completed candle; the entry ATR if no signal is loaded.
+    const update = updateLevels(position, price, position.entryPrice, stopConfig(cfg, position.entryAtrPct, this.store.get().signal?.atrPct ?? position.entryAtrPct));
     this.store.updateBook(b => {
       const p = b.positions.find(x => x.id === position.id)!;
       Object.assign(p, update.levels, { lastPrice: price, lastPriceAt: now.toISOString() });
@@ -241,11 +242,12 @@ export class StrategyService {
       return;
     }
     const lotSize = cfg.exchange === 'MCX' ? contract!.lotSize : 1;
-    const size = sizeEntry({ price: quote.etf.price, cash, equity, cfg, lotSize });
+    const entryCfg = stopConfig(cfg, this.store.get().signal?.atrPct);
+    const size = sizeEntry({ price: quote.etf.price, cash, equity, cfg: entryCfg, lotSize });
     const sizing = { price: quote.etf.price, cash, equity, lotSize, lots: size.quantity / lotSize, byCash: size.byCash, byAllocation: size.byAllocation, byRisk: size.byRisk, limitedBy: size.limitedBy, plannedRisk: +size.plannedRisk.toFixed(2), riskBudget: +size.riskBudget.toFixed(2), allocationBudget: +size.allocationBudget.toFixed(2), estimatedCost: +size.estimatedCost.toFixed(2) };
     if (size.quantity < 1) {
       this.store.updateBook(b => { b.portfolio.lastEntrySignalDate = signalDate; });
-      this.store.log('WARN', 'entry', `Buy signal ${signalDate} skipped: position size is 0 ${lotSize > 1 ? `lots (1 lot = ${lotSize} units costs ~${f2(lotSize * size.expectedFill)}, risks ~${f2(lotSize * size.expectedFill * cfg.stopLossPct)})` : 'units'}; insufficient funds or risk budget`, sizing);
+      this.store.log('WARN', 'entry', `Buy signal ${signalDate} skipped: position size is 0 ${lotSize > 1 ? `lots (1 lot = ${lotSize} units costs ~${f2(lotSize * size.expectedFill)}, risks ~${f2(lotSize * size.expectedFill * entryCfg.stopLossPct)})` : 'units'}; insufficient funds or risk budget`, sizing);
       return;
     }
     // The signal is marked used before the order goes out, so a crash cannot buy twice.
@@ -282,7 +284,7 @@ export class StrategyService {
         let p = b.positions.find(x => x.status === 'OPEN' && x.strategy === STRATEGY_ID);
         if (!p) {
           const held = this.store.get().contract;
-          p = { id: randomUUID(), strategy: STRATEGY_ID, symbol: o.symbol, instrumentKey: o.instrumentKey, contractExpiry: cfg.exchange === 'MCX' && held?.instrumentKey === o.instrumentKey ? held.expiry : undefined, status: 'OPEN', quantity: 0, entryQuantity: 0, entryPrice: price, entryDate: date, entryTime: now.toISOString(), signalDate: entry?.signalDate || b.portfolio.lastEntrySignalDate || '', entryCharges: 0, plannedRisk: entry?.plannedRisk || 0, ...openLevels(price, cfg) };
+          p = { id: randomUUID(), strategy: STRATEGY_ID, symbol: o.symbol, instrumentKey: o.instrumentKey, contractExpiry: cfg.exchange === 'MCX' && held?.instrumentKey === o.instrumentKey ? held.expiry : undefined, status: 'OPEN', quantity: 0, entryQuantity: 0, entryPrice: price, entryDate: date, entryTime: now.toISOString(), signalDate: entry?.signalDate || b.portfolio.lastEntrySignalDate || '', entryCharges: 0, plannedRisk: entry?.plannedRisk || 0, entryAtrPct: this.store.get().signal?.atrPct, ...openLevels(price, stopConfig(cfg, this.store.get().signal?.atrPct)) };
           b.positions.unshift(p);
         }
         const totalQty = p.quantity + quantity;
@@ -291,7 +293,7 @@ export class StrategyService {
         p.entryQuantity += quantity;
         p.entryCharges += charges;
         // Levels always follow the actual average fill. The stop may only rise.
-        const fresh = openLevels(p.entryPrice, cfg);
+        const fresh = openLevels(p.entryPrice, stopConfig(cfg, p.entryAtrPct));
         p.initialStop = fresh.initialStop;
         p.target = fresh.target;
         p.highestPrice = Math.max(p.highestPrice, p.entryPrice);
@@ -411,7 +413,7 @@ export class StrategyService {
     if (cfg.exchange === 'MCX' && !(contract?.instrumentKey === this.marketData.etfKey() && contract.lotSize >= 1)) throw new Error(`No lot size known for ${cfg.symbol}`);
     const lotSize = cfg.exchange === 'MCX' ? contract!.lotSize : 1;
     const book = this.store.book();
-    const size = sizeEntry({ price: quote.etf.price, cash: book.portfolio.cash, equity: this.risk.equity(), cfg, lotSize });
+    const size = sizeEntry({ price: quote.etf.price, cash: book.portfolio.cash, equity: this.risk.equity(), cfg: stopConfig(cfg, this.store.get().signal?.atrPct), lotSize });
     if (size.quantity < 1) throw new Error(`Position size is 0 ${lotSize > 1 ? `lots of ${lotSize}` : 'units'} (cash ${f2(book.portfolio.cash)}, risk budget ${f2(size.riskBudget)})`);
     let attempt = 90;
     while (book.orders.some(o => o.tag === this.execution.newTag('BUY', date, attempt))) attempt++;

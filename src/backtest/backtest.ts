@@ -18,7 +18,7 @@ import { StrategyConfig } from '../config';
 import { Candle, DailySignal, ExitReason, PositionLevels } from '../domain';
 import { monthOf } from '../core/calendar';
 import { estimateCharges } from '../core/charges';
-import { candleDate, cleanEtfBars, entryBlockers, indicatorExitReason, LossLimitStop, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, updateLevels } from '../core/strategy-core';
+import { candleDate, cleanEtfBars, entryBlockers, indicatorExitReason, LossLimitStop, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, stopConfig, updateLevels } from '../core/strategy-core';
 import { computeMetrics, Metrics } from './metrics';
 
 export interface BacktestTrade {
@@ -54,12 +54,14 @@ export interface BacktestOptions {
 }
 export interface BacktestResult { config: StrategyConfig; options: BacktestOptions; adjustedBars: number; rolls: number; rollCosts: number; trades: BacktestTrade[]; equity: EquityPoint[]; blockedEntries: { date: string; reasons: string[] }[]; metrics: Metrics; }
 
-interface OpenPosition { levels: PositionLevels; quantity: number; entryPrice: number; entryIndex: number; entryDate: string; signalDate: string; entryCharges: number; plannedRisk: number; equityAtEntry: number; }
+interface OpenPosition { entryAtrPct?: number; levels: PositionLevels; quantity: number; entryPrice: number; entryIndex: number; entryDate: string; signalDate: string; entryCharges: number; plannedRisk: number; equityAtEntry: number; }
 
 export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConfig, options: BacktestOptions): BacktestResult {
   const { candles: etf, adjusted: adjustedBars } = cleanEtfBars(rawEtf, index, cfg.maxTrackingDeviationPct);
   const signals = signalSeries(etf, index, cfg);
   const indexByDate = new Map(index.map(c => [candleDate(c), c]));
+  /** Stop distances for a held position on day i: ATR from the last completed candle (i - 1). */
+  const levelCfg = (p: OpenPosition, i: number) => stopConfig(cfg, p.entryAtrPct, signals[i - 1]?.atrPct ?? p.entryAtrPct);
   const inRange = (date: string) => (!options.from || date >= options.from) && (!options.to || date <= options.to);
 
   let cash = options.initialCapital;
@@ -92,6 +94,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
 
   /** Walks one price vertex of the intraday path. Returns true if the position was closed. */
   const visit = (i: number, from: number, to: number, isOpenGap: boolean) => {
+    const lcfg = levelCfg(position!, i);
     const p = position!;
     const level = stopLevel(p);
     if (isOpenGap) {
@@ -104,7 +107,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
     } else if (to > from && p.levels.target !== undefined && to >= p.levels.target) {
       close(i, Math.max(from, p.levels.target), 'PROFIT_TARGET', false); return true;
     }
-    p.levels = updateLevels(p.levels, to, p.entryPrice, cfg).levels;
+    p.levels = updateLevels(p.levels, to, p.entryPrice, lcfg).levels;
     // A rise can lift the stop above the next low on the path; the next falling leg checks it.
     return false;
   };
@@ -146,13 +149,14 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
       });
       if (!idx) reasons.push('No Nifty candle for this session');
       lastEntrySignalDate = prevSignal.date;
-      const size = reasons.length ? undefined : sizeEntry({ price: bar.open, cash, equity: equityNow, cfg, lotSize: options.lotSize });
+      const entryCfg = stopConfig(cfg, prevSignal.atrPct);
+      const size = reasons.length ? undefined : sizeEntry({ price: bar.open, cash, equity: equityNow, cfg: entryCfg, lotSize: options.lotSize });
       if (size && size.quantity < 1) reasons.push(`Position size is zero${size.lotSize > 1 ? ` lots (lot ${size.lotSize})` : ''} (cash ${cash.toFixed(0)}, risk budget ${size.riskBudget.toFixed(0)})`);
       if (reasons.length) blockedEntries.push({ date, reasons });
       else if (size) {
         const fill = size.expectedFill, charges = estimateCharges('BUY', fill, size.quantity, cfg.charges).total;
         cash -= size.quantity * fill + charges;
-        position = { levels: openLevels(fill, cfg), quantity: size.quantity, entryPrice: fill, entryIndex: i, entryDate: date, signalDate: prevSignal.date, entryCharges: charges, plannedRisk: size.plannedRisk, equityAtEntry: equityNow };
+        position = { entryAtrPct: prevSignal.atrPct, levels: openLevels(fill, entryCfg), quantity: size.quantity, entryPrice: fill, entryIndex: i, entryDate: date, signalDate: prevSignal.date, entryCharges: charges, plannedRisk: size.plannedRisk, equityAtEntry: equityNow };
         enteredToday = true;
         refreshLimit();
       }
@@ -163,7 +167,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
       const path = bar.close >= bar.open ? [bar.low, bar.high, bar.close] : [bar.high, bar.low, bar.close];
       let prev = bar.open, closed = false;
       if (!enteredToday) closed = visit(i, bar.open, bar.open, true);
-      else position.levels = updateLevels(position.levels, bar.open, position.entryPrice, cfg).levels;
+      else position.levels = updateLevels(position.levels, bar.open, position.entryPrice, levelCfg(position, i)).levels;
       for (const v of path) { if (closed) break; closed = visit(i, prev, v, false); prev = v; }
     }
 

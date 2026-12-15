@@ -54,6 +54,15 @@ export interface StrategyConfig {
   trailingDistancePct: number;
   /** Once the high reaches entry x (1 + this), the stop is raised to the entry price. 0 = off. */
   breakevenActivationPct: number;
+  /** Buy only when ADX(adxPeriod) of the signal candle is at least this. 0 = off. */
+  adxMin: number;
+  adxPeriod: number;
+  /** Wilder ATR period for the ATR stops. */
+  atrPeriod: number;
+  /** Initial stop = this many ATRs below the fill (ATR as a fraction of the signal close). 0 = use stopLossPct. */
+  atrStopMultiplier: number;
+  /** Trailing stop = this many ATRs below the high, ATR from the latest completed candle. 0 = use trailingDistancePct. */
+  atrTrailingMultiplier: number;
   /** No buy when today's open differs from the previous close by more than this. 0 = off. */
   maxEntryGapPct: number;
   /** No buy when the best bid/ask spread exceeds this fraction of the mid price. 0 = off. Live/paper only. */
@@ -166,6 +175,11 @@ export function loadConfig(env: Env = process.env): StrategyConfig {
     trailingActivationPct: r.percent('TRAILING_ACTIVATION_PERCENT', 2, { min: 0, max: 500 }),
     trailingDistancePct: r.percent('TRAILING_SL_PERCENT', 1.5, { min: 0.1, max: 50 }),
     breakevenActivationPct: r.percent('BREAKEVEN_ACTIVATION_PERCENT', 0, { min: 0, max: 500 }),
+    adxMin: r.number('ADX_MIN', 0, { min: 0, max: 100 }),
+    adxPeriod: r.number('ADX_PERIOD', 14, { min: 2, max: 100, integer: true }),
+    atrPeriod: r.number('ATR_PERIOD', 14, { min: 2, max: 100, integer: true }),
+    atrStopMultiplier: r.number('ATR_STOP_MULTIPLIER', 0, { min: 0, max: 50 }),
+    atrTrailingMultiplier: r.number('ATR_TRAILING_MULTIPLIER', 0, { min: 0, max: 50 }),
     maxEntryGapPct: r.percent('MAX_ENTRY_GAP_PERCENT', 0, { min: 0, max: 50 }),
     maxBidAskSpreadPct: r.percent('MAX_BID_ASK_SPREAD_PERCENT', 0, { min: 0, max: 20 }),
     maxHoldingDays: r.number('MAX_HOLDING_DAYS', 30, { min: 1, max: 3650, integer: true }),
@@ -237,7 +251,9 @@ export function describeConfig(c: StrategyConfig) {
     `entry=${c.entryMode} EMA ${c.emaFast}/${c.emaSlow}/${c.emaTrend}`,
     `SL=${pct(c.stopLossPct)} target=${c.profitTargetEnabled ? pct(c.profitTargetPct) : 'off'}`,
     `breakeven=${c.breakevenActivationPct > 0 ? `at +${pct(c.breakevenActivationPct)}` : 'off'} maxGap=${c.maxEntryGapPct > 0 ? pct(c.maxEntryGapPct) : 'off'} maxSpread=${c.maxBidAskSpreadPct > 0 ? pct(c.maxBidAskSpreadPct) : 'off'}`,
-    `trailing=${c.trailingEnabled ? `on at +${pct(c.trailingActivationPct)}, ${pct(c.trailingDistancePct)} below high` : 'off'}`,
+    `trailing=${c.trailingEnabled ? `on at +${pct(c.trailingActivationPct)}, ${c.atrTrailingMultiplier > 0 ? `${c.atrTrailingMultiplier} x ATR${c.atrPeriod}` : pct(c.trailingDistancePct)} below high` : 'off'}`,
+    ...(c.adxMin > 0 ? [`adx>=${c.adxMin} (ADX${c.adxPeriod})`] : []),
+    ...(c.atrStopMultiplier > 0 ? [`initialSL=${c.atrStopMultiplier} x ATR${c.atrPeriod}`] : []),
     `maxHold=${c.maxHoldingDays}d cooldown=${c.reentryCooldownDays}d`,
     `alloc<=${pct(c.maxAllocationPct)} risk<=${pct(c.maxRiskPerTradePct)}`,
     `dailyLoss<=${pct(c.maxDailyLossPct)}${c.exitOnDailyLossLimit ? ' (exits)' : ''} monthlyDD<=${pct(c.maxMonthlyDrawdownPct)}${c.exitOnMonthlyDrawdownLimit ? ' (exits)' : ''}`,

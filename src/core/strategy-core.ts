@@ -7,7 +7,7 @@
 import { StrategyConfig } from '../config';
 import { Candle, DailySignal, ExitReason, PositionLevels } from '../domain';
 import { estimateCharges } from './charges';
-import { ema } from './indicators';
+import { atrAdx, ema } from './indicators';
 
 export const candleDate = (c: Candle) => c.timestamp.slice(0, 10);
 
@@ -20,6 +20,7 @@ export function signalSeries(etf: Candle[], index: Candle[], cfg: StrategyConfig
   const closes = etf.map(c => c.close);
   const fast = ema(closes, cfg.emaFast), slow = ema(closes, cfg.emaSlow), trend = ema(closes, cfg.emaTrend);
   const indexTrend = ema(index.map(c => c.close), cfg.emaTrend);
+  const { atr } = atrAdx(etf, cfg.atrPeriod), { adx } = atrAdx(etf, cfg.adxPeriod);
   const indexByDate = new Map<string, { close: number; emaTrend: number }>();
   index.forEach((c, i) => indexByDate.set(candleDate(c), { close: c.close, emaTrend: indexTrend[i] }));
   return etf.map((c, i) => {
@@ -28,11 +29,12 @@ export function signalSeries(etf: Candle[], index: Candle[], cfg: StrategyConfig
     const crossUp = fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
     const crossDown = fast[i - 1] >= slow[i - 1] && fast[i] < slow[i];
     const aboveTrend = c.close > trend[i], indexAboveTrend = cfg.indexSelf ? aboveTrend : idx.close > idx.emaTrend;
+    const adxOk = !(cfg.adxMin > 0) || adx[i] >= cfg.adxMin;
     return {
       date: candleDate(c), close: c.close, emaFast: fast[i], emaSlow: slow[i], emaTrend: trend[i],
-      indexClose: idx.close, indexEmaTrend: idx.emaTrend, crossUp, crossDown,
+      indexClose: idx.close, indexEmaTrend: idx.emaTrend, crossUp, crossDown, atrPct: atr[i] / c.close, adx: adx[i],
       trendValid: fast[i] > slow[i] && aboveTrend && indexAboveTrend,
-      entrySignal: (cfg.entryMode === 'TREND' ? fast[i] > slow[i] : crossUp) && aboveTrend && indexAboveTrend,
+      entrySignal: (cfg.entryMode === 'TREND' ? fast[i] > slow[i] : crossUp) && aboveTrend && indexAboveTrend && adxOk,
     };
   });
 }
@@ -65,6 +67,22 @@ export function cleanEtfBars(etf: Candle[], index: Candle[], tolerance: number):
     return { ...c, open, high, low };
   });
   return { candles, adjusted };
+}
+
+/**
+ * The config with ATR-based stop distances applied (ATR_STOP_MULTIPLIER / ATR_TRAILING_MULTIPLIER),
+ * given ATR as a fraction of price. Without a usable ATR, or with both multipliers 0, it returns
+ * `cfg` unchanged, so the percentage stops apply.
+ */
+export function stopConfig(cfg: StrategyConfig, atrPct?: number, trailingAtrPct = atrPct): StrategyConfig {
+  const ok = (x?: number): x is number => Number.isFinite(x) && x! > 0;
+  const initial = cfg.atrStopMultiplier > 0 && ok(atrPct), trailing = cfg.atrTrailingMultiplier > 0 && ok(trailingAtrPct);
+  if (!initial && !trailing) return cfg;
+  return {
+    ...cfg,
+    stopLossPct: initial ? Math.min(0.5, cfg.atrStopMultiplier * atrPct!) : cfg.stopLossPct,
+    trailingDistancePct: trailing ? Math.min(0.5, cfg.atrTrailingMultiplier * trailingAtrPct!) : cfg.trailingDistancePct,
+  };
 }
 
 /** Levels set immediately after a buy, from the actual average fill price. */
@@ -242,7 +260,7 @@ export function entryBlockers(i: EntryInput): string[] {
   if (!s) reasons.push('No indicator signal available');
   else {
     if (s.date < i.previousSession) reasons.push(`Latest completed candle is ${s.date}, expected ${i.previousSession} (stale data or no signal for this session)`);
-    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is' : 'is not') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}${i.cfg.indexSelf ? '' : `; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`}`);
+    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is' : 'is not') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}${i.cfg.indexSelf ? '' : `; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`}${i.cfg.adxMin > 0 ? `; ADX ${Number.isFinite(s.adx) ? s.adx!.toFixed(1) : 'n/a'} ${(s.adx ?? Number.NaN) >= i.cfg.adxMin ? '>=' : '<'} ${i.cfg.adxMin}` : ''}`);
     if (s.date === i.lastEntrySignalDate) reasons.push(`The ${s.date} signal was already used`);
     if (i.lastExitDate && s.date <= i.lastExitDate) reasons.push(`Signal ${s.date} is not newer than the last exit ${i.lastExitDate}; a fresh signal is required`);
     if (s.entrySignal) {

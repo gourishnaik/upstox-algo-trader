@@ -90,7 +90,7 @@ function renderStatus(d){
     $('position').innerHTML=levelBar(p,last)+kv([
       ['Entry (avg fill)',fm(p.entryPrice),`${p.entryDate} · signal ${p.signalDate}`],
       ['Last price',fm(last),p.lastPriceAt?new Date(p.lastPriceAt).toLocaleTimeString():''],
-      ['Effective stop',fm(p.effectiveStop),p.trailingActive?`${fn(c.trailingDistancePct)}% below high`:`initial −${fn(c.stopLossPct)}%`,'negative'],
+      ['Effective stop',fm(p.effectiveStop),p.trailingActive?(c.atrTrailingMultiplier>0?`${fn(c.atrTrailingMultiplier)}× ATR below high`:`${fn(c.trailingDistancePct)}% below high`):`initial −${fn((1-p.initialStop/p.entryPrice)*100)}%${c.atrStopMultiplier>0&&p.entryAtrPct>0?` (${fn(c.atrStopMultiplier)}× ATR)`:''}`,'negative'],
       p.target!=null?['Profit target',fm(p.target),`+${fn(c.profitTargetPct)}%`,'positive']
         :['Net P&L if sold now',fm(net),`after ${exitCosts} · no profit target`,tone(net),tone(net)],
       ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100),'',tone(p.highestPrice-p.entryPrice)],
@@ -114,13 +114,14 @@ function renderStatus(d){
     [`EMA ${c.emaSlow}`,fn(s.emaSlow),''],
     [`${c.symbol} close`,fn(s.close),`EMA ${c.emaTrend} ${fn(s.emaTrend)}`,s.close>s.emaTrend?'positive':'negative'],
     ...(c.indexSelf?[]:[['Nifty 50 close',fn(s.indexClose),`EMA ${c.emaTrend} ${fn(s.indexEmaTrend)}`,s.indexClose>s.indexEmaTrend?'positive':'negative']]),
+    ...(c.adxMin>0?[[`ADX ${c.adxPeriod}`,Number.isFinite(s.adx)?fn(s.adx):'–',`buy needs ≥ ${fn(c.adxMin)}`,s.adx>=c.adxMin?'positive':'negative']]:[]),
     ['Data',d.market.signalFresh?'Fresh':'Stale',d.signalUpdatedAt?`updated ${new Date(d.signalUpdatedAt).toLocaleString()}`:'',d.market.signalFresh?'positive':'negative'],
   ]):empty('No signal yet: it is computed from completed daily candles once Upstox is connected.');
 
   $('rules').innerHTML=`
-    <p><b>Buy</b> the session after ${c.entryMode==='TREND'?`a day with EMA ${c.emaFast} above EMA ${c.emaSlow}`:`EMA ${c.emaFast} crosses above EMA ${c.emaSlow}`}, with ${escapeHtml(c.symbol)}${c.indexSelf?'':' and Nifty 50'} above ${c.indexSelf?'its':'their'} EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
+    <p><b>Buy</b> the session after ${c.entryMode==='TREND'?`a day with EMA ${c.emaFast} above EMA ${c.emaSlow}`:`EMA ${c.emaFast} crosses above EMA ${c.emaSlow}`}, with ${escapeHtml(c.symbol)}${c.indexSelf?'':' and Nifty 50'} above ${c.indexSelf?'its':'their'} EMA ${c.emaTrend}${c.adxMin>0?` and ADX ${c.adxPeriod} at least ${fn(c.adxMin)}`:''}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
     <p><b>Size</b> ≤ ${fn(c.maxAllocationPct)}% of equity and ≤ ${fn(c.maxRiskPerTradePct)}% of equity at risk; cash only, no leverage; one position at a time.</p>
-    <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, ${c.profitTargetEnabled?`target ${fn(c.profitTargetPct)}% above`:'no fixed target'}; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
+    <p><b>Protect</b> stop ${c.atrStopMultiplier>0?`${fn(c.atrStopMultiplier)}× ATR${c.atrPeriod}`:`${fn(c.stopLossPct)}%`} below the fill, ${c.profitTargetEnabled?`target ${fn(c.profitTargetPct)}% above`:'no fixed target'}; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${c.atrTrailingMultiplier>0?`${fn(c.atrTrailingMultiplier)}× ATR${c.atrPeriod}`:`${fn(c.trailingDistancePct)}%`} below the high, only ever moving up`:'trailing off'}.</p>
     <p><b>Exit</b> on stop, trailing stop, target, EMA ${c.emaFast}/${c.emaSlow} cross down (checked from ${escapeHtml(c.indicatorExitTime)}), or after ${c.maxHoldingDays} sessions.</p>
     <p><b>Re-enter</b> only on a fresh signal after ${c.reentryCooldownDays} trading days. <b>Halt</b> new buys at ${fn(c.maxDailyLossPct)}% daily loss${c.exitOnDailyLossLimit?' (and sell)':''} or ${fn(c.maxMonthlyDrawdownPct)}% monthly drawdown${c.exitOnMonthlyDrawdownLimit?' (and sell)':''}.</p>
     <p><b>Backstop</b> ${d.mode==='LIVE'?(c.brokerStopEnabled?`a GTT stop at Upstox ${fn(c.brokerStopBufferPct)}% below the engine stop, raised as the stop trails`:'broker-side stop OFF'):'paper mode: engine stop only'}.</p>`;
