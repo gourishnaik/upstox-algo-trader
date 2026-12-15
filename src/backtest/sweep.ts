@@ -2,7 +2,7 @@
  * Parameter sweep with an in-sample / out-of-sample split, to choose exit rules without
  * curve-fitting the whole history.
  *
- *   npm run backtest:sweep -- [--split 2016-01-01] [--capital 100000] [--top 15] [--grid '{"KEY":["a","b"]}'] [--sort is|none] [--json out.json]
+ *   npm run backtest:sweep -- [--etf-csv path] [--split 2016-01-01] [--capital 100000] [--top 15] [--grid '{"KEY":["a","b"]}'] [--sort is|none] [--json out.json]
  *
  * Each combination is run on the in-sample period (before --split) and, separately, on the
  * out-of-sample period (from --split; earlier candles are still used to warm up the EMAs).
@@ -29,8 +29,9 @@ function main() {
   const base = loadConfig();
   const dir = join(process.cwd(), 'data', 'history');
   const today = istDate();
-  const etf = readCandlesCsv(join(dir, `${base.symbol}.csv`)).filter(c => c.timestamp.slice(0, 10) < today);
-  const index = readCandlesCsv(join(dir, `${base.indexInstrumentKey.replace(/[^A-Za-z0-9]+/g, '_')}.csv`)).filter(c => c.timestamp.slice(0, 10) < today);
+  const etfCsv = arg('etf-csv', join(dir, base.signalSource === 'PROXY' ? `${base.symbol}_PROXY.csv` : `${base.symbol}.csv`));
+  const etf = readCandlesCsv(etfCsv).filter(c => c.timestamp.slice(0, 10) < today);
+  const index = base.indexSelf ? etf : readCandlesCsv(join(dir, `${base.indexInstrumentKey.replace(/[^A-Za-z0-9]+/g, '_')}.csv`)).filter(c => c.timestamp.slice(0, 10) < today);
   const inSampleTo = new Date(Date.parse(split) - 86400000).toISOString().slice(0, 10);
 
   const grid: Grid = JSON.parse(arg('grid', JSON.stringify({

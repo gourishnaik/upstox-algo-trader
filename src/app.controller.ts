@@ -31,13 +31,13 @@ export class AppController {
   @Get('status') status() {
     const cfg = loadConfig(), s = this.store.get(), book = this.store.book(), key = this.marketData.etfKey();
     const position = this.risk.openPosition();
-    const etfQuote = s.quotes?.[key], indexQuote = s.quotes?.[cfg.indexInstrumentKey];
+    const etfQuote = s.quotes?.[key], indexQuote = s.quotes?.[this.marketData.indexKey()];
     const gate = this.risk.gate();
-    const blockers = etfQuote && indexQuote ? this.strategy.entryBlockers(new Date(), etfQuote.price, indexQuote.price) : ['No market quote yet'];
+    const blockers = etfQuote && indexQuote ? this.strategy.entryBlockers(new Date(), etfQuote.price, indexQuote.price, etfQuote) : ['No market quote yet'];
     return {
       mode: cfg.mode, liveConfirmed: cfg.liveConfirmed, authenticated: !!this.upstox.token(), autoStart: process.env.AUTO_START === 'true',
       config: {
-        summary: describeConfig(cfg), symbol: cfg.symbol, instrumentKey: key, indexInstrumentKey: cfg.indexInstrumentKey,
+        summary: describeConfig(cfg), symbol: cfg.symbol, instrumentKey: key, indexInstrumentKey: this.marketData.indexKey(), indexSelf: cfg.indexSelf, exchange: cfg.exchange, contract: s.contract,
         entryMode: cfg.entryMode, profitTargetEnabled: cfg.profitTargetEnabled, emaFast: cfg.emaFast, emaSlow: cfg.emaSlow, emaTrend: cfg.emaTrend,
         stopLossPct: cfg.stopLossPct * 100, profitTargetPct: cfg.profitTargetPct * 100, trailingEnabled: cfg.trailingEnabled,
         trailingActivationPct: cfg.trailingActivationPct * 100, trailingDistancePct: cfg.trailingDistancePct * 100,

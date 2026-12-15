@@ -27,7 +27,7 @@ export function signalSeries(etf: Candle[], index: Candle[], cfg: StrategyConfig
     if (i === 0 || !idx || ![fast[i], slow[i], trend[i], fast[i - 1], slow[i - 1], idx.emaTrend].every(Number.isFinite)) return undefined;
     const crossUp = fast[i - 1] <= slow[i - 1] && fast[i] > slow[i];
     const crossDown = fast[i - 1] >= slow[i - 1] && fast[i] < slow[i];
-    const aboveTrend = c.close > trend[i], indexAboveTrend = idx.close > idx.emaTrend;
+    const aboveTrend = c.close > trend[i], indexAboveTrend = cfg.indexSelf ? aboveTrend : idx.close > idx.emaTrend;
     return {
       date: candleDate(c), close: c.close, emaFast: fast[i], emaSlow: slow[i], emaTrend: trend[i],
       indexClose: idx.close, indexEmaTrend: idx.emaTrend, crossUp, crossDown,
@@ -78,15 +78,17 @@ export interface LevelUpdate { levels: PositionLevels; changed: boolean; activat
 /**
  * Feeds one observed market price into the protective levels.
  * The highest price only rises; trailing activates once the high reaches the activation
- * threshold and then stays on; the effective stop is the max of its previous value, the initial
- * stop and the trailing stop, so it can never move down, widen or reset.
+ * threshold and then stays on; once the high reaches BREAKEVEN_ACTIVATION_PERCENT the stop is at
+ * least the entry price. The effective stop is the max of its previous value, the initial stop,
+ * the breakeven stop and the trailing stop, so it can never move down, widen or reset.
  */
 export function updateLevels(current: PositionLevels, price: number, entryPrice: number, cfg: StrategyConfig): LevelUpdate {
   if (!(price > 0)) return { levels: current, changed: false, activatedNow: false, stopRaisedBy: 0 };
   const highestPrice = Math.max(current.highestPrice, price);
   const trailingActive = current.trailingActive || (cfg.trailingEnabled && highestPrice >= entryPrice * (1 + cfg.trailingActivationPct));
   const trailingStop = trailingActive ? highestPrice * (1 - cfg.trailingDistancePct) : Number.NEGATIVE_INFINITY;
-  const effectiveStop = Math.max(current.effectiveStop, current.initialStop, trailingStop);
+  const breakevenStop = cfg.breakevenActivationPct > 0 && highestPrice >= entryPrice * (1 + cfg.breakevenActivationPct) ? entryPrice : Number.NEGATIVE_INFINITY;
+  const effectiveStop = Math.max(current.effectiveStop, current.initialStop, trailingStop, breakevenStop);
   const levels = { ...current, highestPrice, trailingActive, effectiveStop };
   return {
     levels,
@@ -99,7 +101,7 @@ export function updateLevels(current: PositionLevels, price: number, entryPrice:
 /** Price-based exit check. Call after `updateLevels` with the same price. */
 export function priceExitReason(levels: PositionLevels, price: number): ExitReason | undefined {
   if (!(price > 0)) return undefined;
-  if (price <= levels.effectiveStop) return levels.trailingActive && levels.effectiveStop > levels.initialStop ? 'TRAILING_STOP' : 'STOP_LOSS';
+  if (price <= levels.effectiveStop) return levels.effectiveStop <= levels.initialStop ? 'STOP_LOSS' : levels.trailingActive ? 'TRAILING_STOP' : 'BREAKEVEN_STOP';
   if (levels.target !== undefined && price >= levels.target) return 'PROFIT_TARGET';
   return undefined;
 }
@@ -215,6 +217,11 @@ export interface EntryInput {
   /** Current prices at execution time, to confirm the trend still holds. */
   etfPrice: number;
   indexPrice: number;
+  /** Today's open and the previous close, for MAX_ENTRY_GAP_PERCENT. Skipped when either is missing. */
+  etfOpen?: number;
+  etfPrevClose?: number;
+  /** Best bid/ask for MAX_BID_ASK_SPREAD_PERCENT. Omit (backtest) to skip; pass with missing prices to block. */
+  depth?: { bid?: number; ask?: number };
   risk: RiskGate;
   cfg: StrategyConfig;
 }
@@ -226,14 +233,26 @@ export function entryBlockers(i: EntryInput): string[] {
   if (i.hasOpenPosition) reasons.push('A position is already open (one position at a time)');
   if (!s) reasons.push('No indicator signal available');
   else {
-    if (s.date !== i.previousSession) reasons.push(`Latest completed candle is ${s.date}, expected ${i.previousSession} (stale data or no signal for this session)`);
-    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is above' : 'is not above') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`);
+    if (s.date < i.previousSession) reasons.push(`Latest completed candle is ${s.date}, expected ${i.previousSession} (stale data or no signal for this session)`);
+    if (!s.entrySignal) reasons.push(`No buy signal on ${s.date}: EMA${i.cfg.emaFast} ${i.cfg.entryMode === 'TREND' ? (s.emaFast > s.emaSlow ? 'is above' : 'is not above') : s.crossUp ? 'crossed' : 'did not cross'} above EMA${i.cfg.emaSlow}; close ${s.close > s.emaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}${i.cfg.indexSelf ? '' : `; Nifty ${s.indexClose > s.indexEmaTrend ? '>' : '<='} EMA${i.cfg.emaTrend}`}`);
     if (s.date === i.lastEntrySignalDate) reasons.push(`The ${s.date} signal was already used`);
     if (i.lastExitDate && s.date <= i.lastExitDate) reasons.push(`Signal ${s.date} is not newer than the last exit ${i.lastExitDate}; a fresh signal is required`);
     if (s.entrySignal) {
       if (!(s.emaFast > s.emaSlow)) reasons.push('Trend no longer valid: EMA fast is not above EMA slow');
       if (!(i.etfPrice > s.emaTrend)) reasons.push(`Trend no longer valid: price ${i.etfPrice.toFixed(2)} is not above EMA${i.cfg.emaTrend} ${s.emaTrend.toFixed(2)}`);
-      if (!(i.indexPrice > s.indexEmaTrend)) reasons.push(`Trend no longer valid: Nifty ${i.indexPrice.toFixed(2)} is not above its EMA${i.cfg.emaTrend} ${s.indexEmaTrend.toFixed(2)}`);
+      if (!i.cfg.indexSelf && !(i.indexPrice > s.indexEmaTrend)) reasons.push(`Trend no longer valid: Nifty ${i.indexPrice.toFixed(2)} is not above its EMA${i.cfg.emaTrend} ${s.indexEmaTrend.toFixed(2)}`);
+    }
+  }
+  if (i.cfg.maxEntryGapPct > 0 && (i.etfOpen ?? 0) > 0 && (i.etfPrevClose ?? 0) > 0) {
+    const gap = i.etfOpen! / i.etfPrevClose! - 1;
+    if (Math.abs(gap) > i.cfg.maxEntryGapPct) reasons.push(`Opening gap ${(gap * 100).toFixed(2)}% from the previous close ${i.etfPrevClose!.toFixed(2)} exceeds ${(i.cfg.maxEntryGapPct * 100).toFixed(2)}%`);
+  }
+  if (i.cfg.maxBidAskSpreadPct > 0 && i.depth) {
+    const { bid, ask } = i.depth;
+    if (!(bid && ask && bid > 0 && ask >= bid)) reasons.push('No usable bid/ask to check the spread');
+    else {
+      const spread = (ask - bid) / ((ask + bid) / 2);
+      if (spread > i.cfg.maxBidAskSpreadPct) reasons.push(`Bid/ask spread ${(spread * 100).toFixed(3)}% (${bid}/${ask}) exceeds ${(i.cfg.maxBidAskSpreadPct * 100).toFixed(2)}%`);
     }
   }
   if (i.lastExitDate && i.sessionsSinceExit < i.cfg.reentryCooldownDays) reasons.push(`Re-entry cooldown: ${i.sessionsSinceExit}/${i.cfg.reentryCooldownDays} trading days since the exit on ${i.lastExitDate}`);

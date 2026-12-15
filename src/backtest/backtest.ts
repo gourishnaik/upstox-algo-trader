@@ -9,6 +9,8 @@
  *    open, not at the level. Fills get slippage; every order pays modelled charges.
  *  - The trailing high only updates as the path reaches it, so a stop never benefits from a
  *    high printed later in the same day.
+ *  - EXCHANGE=MCX: a held futures position is rolled at the first session of each month (the
+ *    contracts expire at month end): a sell and a buy at the open, each with slippage and charges.
  *  - With EXIT_ON_DAILY_LOSS_LIMIT / EXIT_ON_MONTHLY_DRAWDOWN_LIMIT, the price at which equity
  *    reaches the limit acts as one more stop for the day (fixed at the day's start).
  */
@@ -46,7 +48,7 @@ export interface BacktestTrade {
 
 export interface EquityPoint { date: string; equity: number; cash: number; inPosition: boolean; }
 export interface BacktestOptions { initialCapital: number; from?: string; to?: string; }
-export interface BacktestResult { config: StrategyConfig; options: BacktestOptions; adjustedBars: number; trades: BacktestTrade[]; equity: EquityPoint[]; blockedEntries: { date: string; reasons: string[] }[]; metrics: Metrics; }
+export interface BacktestResult { config: StrategyConfig; options: BacktestOptions; adjustedBars: number; rolls: number; rollCosts: number; trades: BacktestTrade[]; equity: EquityPoint[]; blockedEntries: { date: string; reasons: string[] }[]; metrics: Metrics; }
 
 interface OpenPosition { levels: PositionLevels; quantity: number; entryPrice: number; entryIndex: number; entryDate: string; signalDate: string; entryCharges: number; plannedRisk: number; equityAtEntry: number; }
 
@@ -60,7 +62,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
   let position: OpenPosition | undefined;
   let pendingExit: ExitReason | undefined;
   let lastExitIndex: number | undefined, lastExitDate: string | undefined, lastEntrySignalDate: string | undefined;
-  let dayStartEquity = cash, monthPeakEquity = cash, month = '';
+  let dayStartEquity = cash, monthPeakEquity = cash, month = '', rolls = 0, rollCosts = 0;
   const trades: BacktestTrade[] = [], equity: EquityPoint[] = [], blockedEntries: { date: string; reasons: string[] }[] = [];
 
   /** Loss-limit stop for the current day; recomputed at the day's start and after an entry. */
@@ -112,7 +114,12 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
     // Day and month roll: risk limits measure from the previous close.
     const prevEquity = equity.length ? equity[equity.length - 1].equity : cash;
     dayStartEquity = prevEquity;
-    if (monthOf(date) !== month) { month = monthOf(date); monthPeakEquity = prevEquity; }
+    const newMonth = monthOf(date) !== month;
+    if (newMonth) { month = monthOf(date); monthPeakEquity = prevEquity; }
+    if (newMonth && position && cfg.exchange === 'MCX' && tradable) {
+      const q = position.quantity, cost = 2 * q * bar.open * cfg.slippagePct + estimateCharges('SELL', bar.open, q, cfg.charges).total + estimateCharges('BUY', bar.open, q, cfg.charges).total;
+      cash -= cost; position.entryCharges += cost; rolls++; rollCosts += cost;
+    }
 
     let enteredToday = false;
     refreshLimit();
@@ -131,7 +138,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
       const reasons = entryBlockers({
         signal: prevSignal, previousSession: candleDate(etf[i - 1]), hasOpenPosition: false, lastExitDate,
         sessionsSinceExit: lastExitIndex === undefined ? Number.MAX_SAFE_INTEGER : i - lastExitIndex - 1, lastEntrySignalDate,
-        etfPrice: bar.open, indexPrice: idx?.open ?? Number.NaN, risk: gate, cfg,
+        etfPrice: bar.open, indexPrice: idx?.open ?? Number.NaN, risk: gate, cfg, etfOpen: bar.open, etfPrevClose: etf[i - 1].close,
       });
       if (!idx) reasons.push('No Nifty candle for this session');
       lastEntrySignalDate = prevSignal.date;
@@ -172,7 +179,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
 
   const firstTradable = equity[0]?.date;
   const benchmark = etf.filter(c => firstTradable && candleDate(c) >= firstTradable && inRange(candleDate(c)));
-  return { config: cfg, options, adjustedBars, trades, equity, blockedEntries, metrics: computeMetrics(options.initialCapital, equity, trades, benchmark) };
+  return { config: cfg, options, adjustedBars, rolls, rollCosts, trades, equity, blockedEntries, metrics: computeMetrics(options.initialCapital, equity, trades, benchmark) };
 }
 
 export type { DailySignal };

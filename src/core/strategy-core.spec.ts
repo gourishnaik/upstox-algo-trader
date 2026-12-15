@@ -267,3 +267,52 @@ describe('loss-limit stop and broker stop levels', () => {
     expect(brokerStopTrigger(100, cfg({ BROKER_STOP_BUFFER_PERCENT: '0' }))).toBe(100);
   });
 });
+
+describe('breakeven stop, entry gap and spread filters', () => {
+  const c = cfg({ STOP_LOSS_PERCENT: '3', BREAKEVEN_ACTIVATION_PERCENT: '3', TRAILING_ACTIVATION_PERCENT: '5', TRAILING_SL_PERCENT: '4', MAX_ENTRY_GAP_PERCENT: '1.5', MAX_BID_ASK_SPREAD_PERCENT: '0.2' });
+  it('raises the stop to the entry once the high reaches +3%, and names the exit BREAKEVEN_STOP', () => {
+    let l = openLevels(100, c);
+    expect(l.effectiveStop).toBeCloseTo(97);
+    l = updateLevels(l, 102.9, 100, c).levels;
+    expect(l.effectiveStop).toBeCloseTo(97);
+    l = updateLevels(l, 103, 100, c).levels;
+    expect(l.effectiveStop).toBeCloseTo(100);
+    expect(l.trailingActive).toBe(false);
+    l = updateLevels(l, 100.5, 100, c).levels;
+    expect(l.effectiveStop).toBeCloseTo(100);
+    expect(priceExitReason(l, 100)).toBe('BREAKEVEN_STOP');
+  });
+  it('lets the trailing stop take over above the breakeven level', () => {
+    let l = openLevels(100, c);
+    l = updateLevels(l, 110, 100, c).levels;
+    expect(l.effectiveStop).toBeCloseTo(105.6);
+    expect(priceExitReason(l, 105)).toBe('TRAILING_STOP');
+  });
+  it('keeps the breakeven stop off when the setting is 0', () => {
+    const off = cfg({ STOP_LOSS_PERCENT: '3', TRAILING_ACTIVATION_PERCENT: '5' });
+    expect(updateLevels(openLevels(100, off), 104, 100, off).levels.effectiveStop).toBeCloseTo(97);
+  });
+
+  const signal: DailySignal = { date: '2026-12-14', close: 100, emaFast: 99, emaSlow: 98, emaTrend: 90, indexClose: 100, indexEmaTrend: 90, crossUp: false, crossDown: false, trendValid: true, entrySignal: true };
+  const ok = riskGate({ equity: 1, dayStartEquity: 1, monthPeakEquity: 1, emergencyStop: false, cfg: c });
+  const base = { signal, previousSession: '2026-12-14', hasOpenPosition: false, sessionsSinceExit: Number.MAX_SAFE_INTEGER, etfPrice: 100, indexPrice: 100, risk: ok, cfg: c };
+  it('blocks a buy after an opening gap over the limit, in either direction', () => {
+    expect(entryBlockers({ ...base, etfOpen: 101.4, etfPrevClose: 100 })).toEqual([]);
+    expect(entryBlockers({ ...base, etfOpen: 101.6, etfPrevClose: 100 }).join()).toMatch(/Opening gap 1.60%/);
+    expect(entryBlockers({ ...base, etfOpen: 98.4, etfPrevClose: 100 }).join()).toMatch(/Opening gap -1.60%/);
+  });
+  it('blocks a buy when the bid/ask spread is too wide or missing, and skips the check without depth', () => {
+    expect(entryBlockers({ ...base, depth: { bid: 12668, ask: 12670 } })).toEqual([]);
+    expect(entryBlockers({ ...base, depth: { bid: 12600, ask: 12670 } }).join()).toMatch(/spread 0.554%/);
+    expect(entryBlockers({ ...base, depth: {} }).join()).toMatch(/No usable bid\/ask/);
+    expect(entryBlockers(base)).toEqual([]);
+  });
+  it('uses the instrument as its own trend filter when NIFTY_INSTRUMENT_KEY=SELF', () => {
+    const self = cfg({ NIFTY_INSTRUMENT_KEY: 'SELF', EXCHANGE: 'MCX', SIGNAL_SOURCE: 'PROXY' });
+    expect(self).toMatchObject({ indexSelf: true, exchange: 'MCX', signalSource: 'PROXY' });
+    expect(entryBlockers({ ...base, cfg: self, indexPrice: 1 })).toEqual([]);
+  });
+  it('refuses live trading on MCX', () => {
+    expect(() => cfg({ EXCHANGE: 'MCX', TRADING_MODE: 'LIVE' })).toThrow(ConfigError);
+  });
+});

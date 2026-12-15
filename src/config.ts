@@ -27,7 +27,18 @@ export interface StrategyConfig {
   mode: TradingMode;
   liveConfirmed: boolean;
   symbol: string;
+  /** NSE: ETF in the cash segment. MCX: nearest futures contract of `symbol`, rolled before expiry. */
+  exchange: 'NSE' | 'MCX';
+  /** MCX: roll to the next contract this many calendar days before expiry. */
+  rollDaysBeforeExpiry: number;
   indexInstrumentKey: string;
+  /** NIFTY_INSTRUMENT_KEY=SELF: no separate index; the traded instrument is its own trend filter. */
+  indexSelf: boolean;
+  /** BROKER: daily candles of the traded instrument. PROXY: PROXY_SYMBOL x PROXY_FX_SYMBOL / PROXY_UNIT_DIVISOR from Yahoo, scaled to the broker price. */
+  signalSource: 'BROKER' | 'PROXY';
+  proxySymbol: string;
+  proxyFxSymbol: string;
+  proxyUnitDivisor: number;
   /** CROSSOVER: buy only after the EMA cross day. TREND: buy on any session the full trend condition holds. */
   entryMode: 'CROSSOVER' | 'TREND';
   emaFast: number;
@@ -41,6 +52,12 @@ export interface StrategyConfig {
   trailingEnabled: boolean;
   trailingActivationPct: number;
   trailingDistancePct: number;
+  /** Once the high reaches entry x (1 + this), the stop is raised to the entry price. 0 = off. */
+  breakevenActivationPct: number;
+  /** No buy when today's open differs from the previous close by more than this. 0 = off. */
+  maxEntryGapPct: number;
+  /** No buy when the best bid/ask spread exceeds this fraction of the mid price. 0 = off. Live/paper only. */
+  maxBidAskSpreadPct: number;
   maxHoldingDays: number;
   reentryCooldownDays: number;
   maxAllocationPct: number;
@@ -129,7 +146,14 @@ export function loadConfig(env: Env = process.env): StrategyConfig {
     mode,
     liveConfirmed: r.raw('LIVE_TRADING_CONFIRMATION') === LIVE_CONFIRMATION_PHRASE,
     symbol: r.string('ETF_SYMBOL', 'NIFTYBEES').toUpperCase(),
+    exchange: r.string('EXCHANGE', 'NSE').toUpperCase() === 'MCX' ? 'MCX' : 'NSE',
+    rollDaysBeforeExpiry: r.number('ROLL_DAYS_BEFORE_EXPIRY', 3, { min: 0, max: 30, integer: true }),
     indexInstrumentKey: r.string('NIFTY_INSTRUMENT_KEY', 'NSE_INDEX|Nifty 50'),
+    indexSelf: r.string('NIFTY_INSTRUMENT_KEY', '').toUpperCase() === 'SELF',
+    signalSource: r.string('SIGNAL_SOURCE', 'BROKER').toUpperCase() === 'PROXY' ? 'PROXY' : 'BROKER',
+    proxySymbol: r.string('PROXY_SYMBOL', 'GC=F'),
+    proxyFxSymbol: r.string('PROXY_FX_SYMBOL', 'USDINR=X'),
+    proxyUnitDivisor: r.number('PROXY_UNIT_DIVISOR', 31.1034768, { min: 0.000001 }),
     entryMode: r.string('ENTRY_MODE', 'CROSSOVER').toUpperCase() === 'TREND' ? 'TREND' : 'CROSSOVER',
     emaFast: r.number('EMA_FAST', 20, { min: 2, max: 500, integer: true }),
     emaSlow: r.number('EMA_SLOW', 50, { min: 3, max: 500, integer: true }),
@@ -141,6 +165,9 @@ export function loadConfig(env: Env = process.env): StrategyConfig {
     trailingEnabled: r.bool('TRAILING_SL_ENABLED', true),
     trailingActivationPct: r.percent('TRAILING_ACTIVATION_PERCENT', 2, { min: 0, max: 500 }),
     trailingDistancePct: r.percent('TRAILING_SL_PERCENT', 1.5, { min: 0.1, max: 50 }),
+    breakevenActivationPct: r.percent('BREAKEVEN_ACTIVATION_PERCENT', 0, { min: 0, max: 500 }),
+    maxEntryGapPct: r.percent('MAX_ENTRY_GAP_PERCENT', 0, { min: 0, max: 50 }),
+    maxBidAskSpreadPct: r.percent('MAX_BID_ASK_SPREAD_PERCENT', 0, { min: 0, max: 20 }),
     maxHoldingDays: r.number('MAX_HOLDING_DAYS', 30, { min: 1, max: 3650, integer: true }),
     reentryCooldownDays: r.number('REENTRY_COOLDOWN_DAYS', 3, { min: 0, max: 365, integer: true }),
     maxAllocationPct: r.percent('MAX_POSITION_ALLOCATION_PERCENT', 25, { min: 0.1, max: 100 }),
@@ -185,6 +212,8 @@ export function loadConfig(env: Env = process.env): StrategyConfig {
   if (cfg.historicalCandles < cfg.emaTrend * 1.5) r.errors.push(`HISTORICAL_CANDLES=${cfg.historicalCandles} is too short to warm up EMA_TREND=${cfg.emaTrend}; use at least ${Math.ceil(cfg.emaTrend * 1.5)}`);
   if (cfg.buyWindowStart >= cfg.buyWindowEnd) r.errors.push(`BUY_WINDOW_START must be before BUY_WINDOW_END`);
   if (cfg.buyWindowStart < cfg.marketOpen || cfg.buyWindowEnd > cfg.marketClose) r.errors.push(`The buy window must lie inside market hours ${cfg.marketOpen}-${cfg.marketClose}`);
+  if (!['NSE', 'MCX'].includes(r.string('EXCHANGE', 'NSE').toUpperCase())) r.errors.push('EXCHANGE must be NSE or MCX');
+  if (cfg.exchange === 'MCX' && cfg.mode === 'LIVE') r.errors.push('EXCHANGE=MCX supports paper trading only: live MCX futures orders (lots, margin, rollover) are not implemented');
   if (r.errors.length) throw new ConfigError(`Invalid strategy configuration:\n - ${r.errors.join('\n - ')}`);
   return cfg;
 }
@@ -203,9 +232,11 @@ export function describeConfig(c: StrategyConfig) {
   const pct = (x: number) => `${+(x * 100).toFixed(4)}%`;
   return [
     `mode=${c.mode}${c.mode === 'LIVE' ? (c.liveConfirmed ? ' (confirmed)' : ' (LOCKED: confirmation missing)') : ''}`,
-    `symbol=${c.symbol} index=${c.indexInstrumentKey}`,
+    `symbol=${c.symbol} (${c.exchange === 'MCX' ? `MCX futures, roll ${c.rollDaysBeforeExpiry}d before expiry` : 'NSE'}) index=${c.indexSelf ? 'self' : c.indexInstrumentKey}`,
+    `signals=${c.signalSource === 'PROXY' ? `proxy ${c.proxySymbol} x ${c.proxyFxSymbol} / ${c.proxyUnitDivisor}` : 'broker candles'}`,
     `entry=${c.entryMode} EMA ${c.emaFast}/${c.emaSlow}/${c.emaTrend}`,
     `SL=${pct(c.stopLossPct)} target=${c.profitTargetEnabled ? pct(c.profitTargetPct) : 'off'}`,
+    `breakeven=${c.breakevenActivationPct > 0 ? `at +${pct(c.breakevenActivationPct)}` : 'off'} maxGap=${c.maxEntryGapPct > 0 ? pct(c.maxEntryGapPct) : 'off'} maxSpread=${c.maxBidAskSpreadPct > 0 ? pct(c.maxBidAskSpreadPct) : 'off'}`,
     `trailing=${c.trailingEnabled ? `on at +${pct(c.trailingActivationPct)}, ${pct(c.trailingDistancePct)} below high` : 'off'}`,
     `maxHold=${c.maxHoldingDays}d cooldown=${c.reentryCooldownDays}d`,
     `alloc<=${pct(c.maxAllocationPct)} risk<=${pct(c.maxRiskPerTradePct)}`,

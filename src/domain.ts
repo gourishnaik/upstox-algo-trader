@@ -5,7 +5,7 @@ export type Side = 'BUY' | 'SELL';
 
 export interface Candle { timestamp: string; open: number; high: number; low: number; close: number; volume: number; }
 
-export type ExitReason = 'STOP_LOSS' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT' | 'BROKER_STOP' | 'MANUAL_EXIT' | 'EMERGENCY_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA';
+export type ExitReason = 'STOP_LOSS' | 'BREAKEVEN_STOP' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT' | 'BROKER_STOP' | 'MANUAL_EXIT' | 'EMERGENCY_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA' | 'CONTRACT_ROLL';
 
 /**
  * Stop-loss order resting at the broker (Upstox GTT), live mode only. It is a backstop for
@@ -150,7 +150,20 @@ export interface Book {
   entryAttempts: Record<string, number>;
 }
 
-export interface QuoteSnapshot { price: number; prevClose?: number; tradeTime?: string; fetchedAt: string; }
+export interface QuoteSnapshot {
+  price: number;
+  prevClose?: number;
+  /** Today's opening price, when the broker reports it. */
+  open?: number;
+  /** Best bid and ask from market depth, when available. */
+  bid?: number;
+  ask?: number;
+  tradeTime?: string;
+  fetchedAt: string;
+}
+
+/** The futures contract currently traded (MCX). Rolled before expiry. */
+export interface ContractInfo { symbol: string; instrumentKey: string; tradingSymbol: string; expiry: string; lotSize: number; }
 
 export interface AppState {
   schemaVersion: 2;
@@ -158,6 +171,10 @@ export interface AppState {
   tokenIssuedAt?: string;
   oauthState?: string;
   instruments?: Record<string, string>;
+  /** MCX mode: the contract in use. */
+  contract?: ContractInfo;
+  /** Proxy signal source: MCX price / proxy price ratio applied to the proxy history. */
+  proxyScale?: number;
   marketHolidays?: string[];
   holidaysUpdatedAt?: string;
   signal?: DailySignal;

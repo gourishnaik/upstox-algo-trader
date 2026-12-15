@@ -4,7 +4,8 @@ import { BrokerStopService } from './broker-stop.service';
 import { loadConfig, ORDER_TAG_PREFIX, STRATEGY_ID } from './config';
 import { istDate, istTime, previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './core/calendar';
 import { entryBlockers, indicatorExitReason, lossLimitStop, openLevels, priceExitReason, sizeEntry, updateLevels } from './core/strategy-core';
-import { ExitReason, OrderRecord, Position } from './domain';
+import { estimateCharges } from './core/charges';
+import { ExitReason, OrderRecord, Position, QuoteSnapshot } from './domain';
 import { DuplicateOrderError, ExecutionService, isFinal } from './execution.service';
 import { MarketDataService, MarketQuote } from './market-data.service';
 import { RiskService } from './risk.service';
@@ -82,8 +83,10 @@ export class StrategyService {
 
     // Roll the day/month references first, so a loss-limit exit measures from today's start.
     this.risk.track(now);
+    const held = this.position();
+    if (held && cfg.exchange === 'MCX' && held.instrumentKey !== this.marketData.etfKey()) await this.rollPosition(held, quote, now);
     const position = this.position();
-    if (position && !quote.suspect) await this.monitorPosition(position, quote.etf.price, now);
+    if (position && !quote.suspect && position.instrumentKey === this.marketData.etfKey()) await this.monitorPosition(position, quote.etf.price, now);
     this.risk.track(now);
 
     if (this.position() && time >= cfg.indicatorExitTime) await this.checkIndicatorExit(now);
@@ -193,13 +196,14 @@ export class StrategyService {
   }
 
   /** Reasons a buy is blocked right now; empty means a buy may go ahead. */
-  entryBlockers(now: Date, etfPrice: number, indexPrice: number) {
+  entryBlockers(now: Date, etfPrice: number, indexPrice: number, etf?: QuoteSnapshot) {
     const cfg = loadConfig(), date = istDate(now), holidays = this.marketData.holidays();
     const p = this.store.book().portfolio;
     const reasons = entryBlockers({
       signal: this.store.get().signal, previousSession: previousTradingDay(date, holidays), hasOpenPosition: !!this.position(),
       lastExitDate: p.lastExitDate, sessionsSinceExit: p.lastExitDate ? tradingDaysBetween(p.lastExitDate, date, holidays) : Number.MAX_SAFE_INTEGER,
       lastEntrySignalDate: p.lastEntrySignalDate, etfPrice, indexPrice, risk: this.risk.gate(), cfg,
+      etfOpen: etf?.open, etfPrevClose: etf?.prevClose, depth: etf ? { bid: etf.bid, ask: etf.ask } : undefined,
     });
     if (this.execution.activeOrders().length) reasons.push('An order is still working');
     return reasons;
@@ -207,7 +211,7 @@ export class StrategyService {
 
   async tryEntry(now: Date, quote: MarketQuote) {
     const cfg = loadConfig(), date = istDate(now);
-    const reasons = this.entryBlockers(now, quote.etf.price, quote.index.price);
+    const reasons = this.entryBlockers(now, quote.etf.price, quote.index.price, quote.etf);
     if (quote.stale) reasons.push('Market data is stale');
     if (quote.suspect) reasons.push('ETF price failed the Nifty tracking check');
     const signalDate = this.store.get().signal?.date || '';
@@ -323,6 +327,35 @@ export class StrategyService {
       const c = closed as Position;
       this.store.log('TRADE', 'exit', `SOLD ${c.soldQuantity} ${c.symbol}, ${c.exitReason}: avg exit ${f2(c.exitPrice)} vs entry ${f2(c.entryPrice)}; net P&L ${f2(c.realizedPnl)} after ${f2(c.entryCharges + (c.exitCharges || 0))} charges. Cash ${f2(this.store.book().portfolio.cash)}. Re-entry needs a fresh signal and ${cfg.reentryCooldownDays} trading days.`, { positionId: c.id, realizedPnl: c.realizedPnl, exitReason: c.exitReason, highestPrice: c.highestPrice, effectiveStop: c.effectiveStop, trailingActive: c.trailingActive });
     } else this.store.log('TRADE', 'exit', `Sold ${quantity} ${o.symbol} at ${f2(price)} (partial)`);
+  }
+
+  /**
+   * Paper MCX roll: the held contract is within ROLL_DAYS_BEFORE_EXPIRY of expiry, so it is sold
+   * and the same quantity of the next contract bought, both at market with slippage and modelled
+   * charges. The position stays open: its cost basis and every level shift by the price difference
+   * of the two fills, so stop distances in rupees, P&L and the trailing state carry over.
+   */
+  async rollPosition(p: Position, next: MarketQuote, now = new Date()) {
+    const cfg = loadConfig(), contract = this.store.get().contract;
+    if (cfg.mode !== 'PAPER') { this.logOnce('roll-live', 'ERROR', 'roll', `Contract roll of ${p.instrumentKey} needs manual action: live MCX rolls are not implemented`); return; }
+    let oldPrice: number | undefined;
+    try { oldPrice = (await this.upstox.quotes([p.instrumentKey]))[p.instrumentKey]?.price; }
+    catch (error) { this.logOnce(`roll-quote-${p.id}`, 'ERROR', 'roll', `Roll postponed: no quote for the held contract ${p.instrumentKey} (${(error as Error).message})`); return; }
+    if (!(oldPrice && oldPrice > 0) || next.stale || next.suspect) { this.logOnce(`roll-quote-${p.id}`, 'WARN', 'roll', `Roll postponed: no usable quote for ${!(oldPrice && oldPrice > 0) ? `the held contract ${p.instrumentKey}` : 'the next contract'}`); return; }
+    const sellFill = oldPrice * (1 - cfg.slippagePct), buyFill = next.etf.price * (1 + cfg.slippagePct), q = p.quantity;
+    const charges = estimateCharges('SELL', sellFill, q, cfg.charges).total + estimateCharges('BUY', buyFill, q, cfg.charges).total;
+    const shift = buyFill - sellFill, from = p.instrumentKey, to = this.marketData.etfKey();
+    this.store.updateBook(b => {
+      const x = b.positions.find(y => y.id === p.id)!;
+      x.instrumentKey = to;
+      x.entryPrice += shift; x.initialStop += shift; x.effectiveStop += shift; x.highestPrice += shift;
+      if (x.target !== undefined) x.target += shift;
+      x.entryCharges += charges;
+      x.lastPrice = next.etf.price; x.lastPriceAt = now.toISOString();
+      b.portfolio.cash -= q * shift + charges;
+      b.portfolio.totalCharges += charges;
+    });
+    this.store.log('TRADE', 'roll', `ROLLED ${q} ${p.symbol} from ${from} (sold ${f2(sellFill)}) to ${contract?.tradingSymbol || to} (bought ${f2(buyFill)}); spread ${f2(shift)}/unit, charges ${f2(charges)}. Levels shifted by ${f2(shift)}: stop ${f2(this.position()?.effectiveStop)}`, { from, to, sellFill, buyFill, charges });
   }
 
   /**

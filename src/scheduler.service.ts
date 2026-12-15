@@ -105,7 +105,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       if (!this.store.get().holidaysUpdatedAt || this.store.get().holidaysUpdatedAt!.slice(0, 10) < date) {
         if (!(await this.step(`${date}:holidays`, () => this.marketData.refreshHolidays())) && !this.store.get().marketHolidays) this.waitLog('Holiday calendar unavailable; using weekends only');
       }
-      if (!isTradingDay(date, this.marketData.holidays())) { this.waitLog(`${date} is not a trading day (weekend or NSE holiday)`); return; }
+      if (!isTradingDay(date, this.marketData.holidays())) { this.waitLog(`${date} is not a trading day (weekend or ${cfg.exchange} holiday)`); return; }
 
       if (time >= '08:30' && time < cfg.marketOpen) {
         await this.once(`${date}:preopen`, async () => {
@@ -120,7 +120,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
         await this.strategy.onTick(now);
         this.heartbeat(now);
       }
-      if (time >= addMinutes(cfg.marketClose, 5) && time < '23:00') {
+      if (time >= addMinutes(cfg.marketClose, 5) && time <= '23:59') {
         await this.once(`${date}:close`, async () => { await this.reconcile(); this.dailySummary(date); });
         if (time >= addMinutes(cfg.marketClose, 30)) await this.once(`${date}:evening-signal`, () => this.marketData.refreshSignal(now));
       }

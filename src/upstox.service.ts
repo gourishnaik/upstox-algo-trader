@@ -108,7 +108,8 @@ export class UpstoxService {
       const netChange = Number(item.net_change);
       const ltt = Number(item.last_trade_time);
       const tradeTime = Number.isFinite(ltt) && ltt > 0 ? new Date(ltt).toISOString() : item.timestamp ? new Date(item.timestamp).toISOString() : undefined;
-      out[key] = { price, prevClose: Number.isFinite(netChange) ? price - netChange : undefined, tradeTime, fetchedAt };
+      const num = (x: unknown) => { const n = Number(x); return Number.isFinite(n) && n > 0 ? n : undefined; };
+      out[key] = { price, prevClose: Number.isFinite(netChange) ? price - netChange : undefined, open: num(item.ohlc?.open), bid: num(item.depth?.buy?.[0]?.price), ask: num(item.depth?.sell?.[0]?.price), tradeTime, fetchedAt };
     }
     return out;
   }
