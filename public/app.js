@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 const money=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
 const money0=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0});
 const number=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
-const state={portfolio:{holdings:[],mutualFunds:[],errors:[]},search:'',lastErrors:{},status:null,logFilter:''};
+const state={lastErrors:{},status:null,logFilter:''};
 let toastTimer;
 
 function reportError(key,message){if(state.lastErrors[key]!==message)showToast(message,true);state.lastErrors[key]=message}
@@ -14,7 +14,7 @@ const fn=value=>number.format(Number(value)||0);
 const pct=(value,digits=2)=>Number.isFinite(Number(value))?`${Number(value).toFixed(digits)}%`:'–';
 const tone=value=>Number(value)>0?'positive':Number(value)<0?'negative':'neutral';
 const empty=message=>`<div class="empty-state">${escapeHtml(message)}</div>`;
-const kv=items=>`<div class="kv">${items.map(([label,value,note,cls])=>`<div><span>${escapeHtml(label)}</span><strong class="${cls||''}">${value}</strong>${note?`<small>${escapeHtml(note)}</small>`:''}</div>`).join('')}</div>`;
+const kv=items=>`<div class="kv">${items.map(([label,value,note,cls,noteCls])=>`<div><span>${escapeHtml(label)}</span><strong class="${cls||''}">${value}</strong>${note?`<small class="${noteCls||''}">${escapeHtml(note)}</small>`:''}</div>`).join('')}</div>`;
 const clock=()=>new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
 function renderTable(rows,columns,emptyMessage='Nothing here yet.'){
@@ -30,7 +30,15 @@ function levelBar(p,price){
   const lo=Math.min(p.initialStop,p.effectiveStop,price)*0.998,hi=Math.max(p.target??p.highestPrice,p.highestPrice,price)*1.002,at=x=>`${((x-lo)/(hi-lo)*100).toFixed(2)}%`;
   const marks=[['stop',p.effectiveStop,`Stop ${fn(p.effectiveStop)}`],...(p.target!=null?[['target',p.target,`Target ${fn(p.target)}`]]:[]),['',p.entryPrice,`Entry ${fn(p.entryPrice)}`],['high',p.highestPrice,`High ${fn(p.highestPrice)}`],['price',price,`Now ${fn(price)}`]];
   if(p.effectiveStop>p.initialStop)marks.push(['',p.initialStop,`Initial ${fn(p.initialStop)}`]);
-  return `<div class="level-bar">${marks.map(([cls,x,label])=>`<i class="${cls}" style="left:${at(x)}"><b>${escapeHtml(label)}</b></i>`).join('')}</div>`;
+  // Labels above the bar (now, high) and below it (the rest); close labels go on another line.
+  const rows={above:[],below:[]};
+  const placed=marks.map(([cls,x,label])=>{
+    const side=cls==='price'||cls==='high'?'above':'below',pos=(x-lo)/(hi-lo)*100;
+    let line=0;while(rows[side].some(r=>r.line===line&&Math.abs(r.pos-pos)<16))line++;
+    rows[side].push({pos,line});
+    return [cls,x,label,side==='above'?-18-line*14:44+line*14];
+  });
+  return `<div class="level-bar" style="margin-top:${18+14*Math.max(0,...rows.above.map(r=>r.line))}px;margin-bottom:${26+14*Math.max(0,...rows.below.map(r=>r.line))}px">${placed.map(([cls,x,label,top])=>`<i class="${cls}" style="left:${at(x)}"><b style="top:${top}px">${escapeHtml(label)}</b></i>`).join('')}</div>`;
 }
 
 /** Live mode: the GTT stop resting at Upstox as a backstop for outages. */
@@ -57,16 +65,18 @@ function renderStatus(d){
   $('stopButton').hidden=d.portfolio.emergencyStop;
   $('resumeButton').hidden=!d.portfolio.emergencyStop;
   $('exitButton').hidden=!p||!connected;
-  $('lastUpdated').textContent=`Live · engine updated ${clock()}${d.market.etf?` · ${c.symbol} ${fn(price)} · Nifty ${fn(d.market.index?.price)}`:''}`;
+  $('lastUpdated').textContent=`Live · engine updated ${clock()}${d.market.etf?` · ${c.symbol} ${fn(price)}${c.indexSelf?'':` · Nifty ${fn(d.market.index?.price)}`}`:''}`;
   const m=d.monitoring||{},blind=p&&m.alert;
   $('outage').hidden=!blind;
   if(blind)$('outage').innerHTML=`<strong>No usable price for ${fn(Math.round(m.blindSeconds))} s.</strong> The engine cannot check its stop at ${fn(p.effectiveStop)}. ${escapeHtml(m.protection||'')}`;
 
-  const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0;
+  const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0,unrealNet=p?unreal-p.entryCharges:0;
+  const closedCharges=d.portfolio.totalCharges-(p?.entryCharges||0);
   $('metrics').innerHTML=[
     metric('Strategy equity',fm0(d.equity),`Capital ${fm0(d.portfolio.configuredCapital)} · peak ${fm0(d.portfolio.peakEquity)}`),
-    metric('Cash',fm0(d.portfolio.cash),p?`Unrealised ${fm(unreal)}`:'Fully in cash','var(--blue)'),
-    metric('Realised P&L',`<span class="${tone(d.portfolio.realizedPnl)}">${fm(d.portfolio.realizedPnl)}</span>`,`Net of ${fm(d.portfolio.totalCharges)} charges · ${d.portfolio.consecutiveLosses} losses in a row`,'var(--mint-strong)'),
+    p?metric('Live P&L (open position)',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,`${pct(((p.lastPrice||p.entryPrice)/p.entryPrice-1)*100)} · ${fm(unrealNet)} after ${fm(p.entryCharges)} buy charges · cash ${fm0(d.portfolio.cash)}`,'var(--blue)')
+     :metric('Cash',fm0(d.portfolio.cash),'Fully in cash','var(--blue)'),
+    metric('Realised P&L',`<span class="${tone(d.portfolio.realizedPnl)}">${fm(d.portfolio.realizedPnl)}</span>`,`Closed trades, after ${fm(closedCharges)} charges · ${d.portfolio.consecutiveLosses} losses in a row`,'var(--mint-strong)'),
     metric('Day loss / month DD',`${pct(d.gate.dailyLossPct*100)} / ${pct(d.gate.monthlyDrawdownPct*100)}`,`Limits ${pct(c.maxDailyLossPct)} / ${pct(c.maxMonthlyDrawdownPct)}`,d.gate.allowed?'var(--amber)':'var(--red)')
   ].join('');
 
@@ -81,8 +91,8 @@ function renderStatus(d){
       ['Last price',fm(last),p.lastPriceAt?new Date(p.lastPriceAt).toLocaleTimeString():''],
       ['Effective stop',fm(p.effectiveStop),p.trailingActive?`${fn(c.trailingDistancePct)}% below high`:`initial −${fn(c.stopLossPct)}%`,'negative'],
       ['Profit target',p.target!=null?fm(p.target):'None',p.target!=null?`+${fn(c.profitTargetPct)}%`:'exit on trend end or stop','positive'],
-      ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100)],
-      ['Unrealised P&L',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,pct((last/p.entryPrice-1)*100)],
+      ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100),'',tone(p.highestPrice-p.entryPrice)],
+      ['Unrealised P&L',fm(unreal),`${pct((last/p.entryPrice-1)*100)} · ${fm(unrealNet)} after buy charges`,tone(unreal),tone(unreal)],
       ['Planned risk',fm(p.plannedRisk),`entry charges ${fm(p.entryCharges)}`],
       brokerStopRow(p,d),
     ]);
@@ -101,12 +111,12 @@ function renderStatus(d){
     [`EMA ${c.emaFast}`,fn(s.emaFast),s.emaFast>s.emaSlow?`above EMA ${c.emaSlow}`:`below EMA ${c.emaSlow}`,s.emaFast>s.emaSlow?'positive':'negative'],
     [`EMA ${c.emaSlow}`,fn(s.emaSlow),''],
     [`${c.symbol} close`,fn(s.close),`EMA ${c.emaTrend} ${fn(s.emaTrend)}`,s.close>s.emaTrend?'positive':'negative'],
-    ['Nifty 50 close',fn(s.indexClose),`EMA ${c.emaTrend} ${fn(s.indexEmaTrend)}`,s.indexClose>s.indexEmaTrend?'positive':'negative'],
+    ...(c.indexSelf?[]:[['Nifty 50 close',fn(s.indexClose),`EMA ${c.emaTrend} ${fn(s.indexEmaTrend)}`,s.indexClose>s.indexEmaTrend?'positive':'negative']]),
     ['Data',d.market.signalFresh?'Fresh':'Stale',d.signalUpdatedAt?`updated ${new Date(d.signalUpdatedAt).toLocaleString()}`:'',d.market.signalFresh?'positive':'negative'],
   ]):empty('No signal yet: it is computed from completed daily candles once Upstox is connected.');
 
   $('rules').innerHTML=`
-    <p><b>Buy</b> the session after ${c.entryMode==='TREND'?`a day with EMA ${c.emaFast} above EMA ${c.emaSlow}`:`EMA ${c.emaFast} crosses above EMA ${c.emaSlow}`}, with ${escapeHtml(c.symbol)} and Nifty 50 above their EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
+    <p><b>Buy</b> the session after ${c.entryMode==='TREND'?`a day with EMA ${c.emaFast} above EMA ${c.emaSlow}`:`EMA ${c.emaFast} crosses above EMA ${c.emaSlow}`}, with ${escapeHtml(c.symbol)}${c.indexSelf?'':' and Nifty 50'} above ${c.indexSelf?'its':'their'} EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
     <p><b>Size</b> ≤ ${fn(c.maxAllocationPct)}% of equity and ≤ ${fn(c.maxRiskPerTradePct)}% of equity at risk; cash only, no leverage; one position at a time.</p>
     <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, ${c.profitTargetEnabled?`target ${fn(c.profitTargetPct)}% above`:'no fixed target'}; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
     <p><b>Exit</b> on stop, trailing stop, target, EMA ${c.emaFast}/${c.emaSlow} cross down (checked from ${escapeHtml(c.indicatorExitTime)}), or after ${c.maxHoldingDays} sessions.</p>
@@ -169,26 +179,6 @@ async function loadBacktest(){
   }catch(error){$('backtest').innerHTML=empty(error.message)}
 }
 
-function portfolioRows(){const q=state.search.toLowerCase();return{holdings:state.portfolio.holdings.filter(i=>`${i.symbol} ${i.company}`.toLowerCase().includes(q)),funds:state.portfolio.mutualFunds.filter(i=>i.fund.toLowerCase().includes(q))}}
-function renderPortfolio(){
-  const all=state.portfolio.holdings,funds=state.portfolio.mutualFunds;
-  const hv=all.reduce((s,i)=>s+i.value,0),fv=funds.reduce((s,i)=>s+i.value,0),pnl=[...all,...funds].reduce((s,i)=>s+i.pnl,0);
-  $('portfolioSummary').innerHTML=`<article class="summary-item"><span>Total investment value</span><strong>${fm0(hv+fv)}</strong></article><article class="summary-item"><span>Equity / mutual funds</span><strong>${fm0(hv)} <small class="neutral">/ ${fm0(fv)}</small></strong></article><article class="summary-item"><span>Unrealized P&amp;L</span><strong class="${tone(pnl)}">${fm0(pnl)}</strong></article>`;
-  $('holdingCount').textContent=all.length;$('fundCount').textContent=funds.length;
-  const r=portfolioRows();
-  $('holdingsPanel').innerHTML=renderTable(r.holdings,[
-    {label:'Instrument',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol||x.company)}</b><small>${escapeHtml(x.company||'Equity holding')}</small></div>`},
-    {label:'Qty',numeric:true,render:x=>fn(x.quantity)},{label:'Average',numeric:true,render:x=>fm(x.averagePrice)},{label:'Last price',numeric:true,render:x=>fm(x.lastPrice)},
-    {label:'Value',numeric:true,render:x=>fm0(x.value)},{label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${fm0(x.pnl)}</span>`},
-    {label:'Today',numeric:true,render:x=>`<span class="${tone(x.dayChangePercent)}">${Number(x.dayChangePercent).toFixed(2)}%</span>`}
-  ],state.search?'No equity holdings match your search.':'No equity holdings found.');
-  $('fundsPanel').innerHTML=renderTable(r.funds,[
-    {label:'Fund',render:x=>`<div class="instrument"><b>${escapeHtml(x.fund)}</b><small>NAV date ${escapeHtml(x.lastPriceDate||'unavailable')}</small></div>`},
-    {label:'Units',numeric:true,render:x=>fn(x.quantity)},{label:'Average',numeric:true,render:x=>fm(x.averagePrice)},{label:'NAV',numeric:true,render:x=>fm(x.lastPrice)},
-    {label:'Value',numeric:true,render:x=>fm0(x.value)},{label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${fm0(x.pnl)}</span>`}
-  ],state.search?'No mutual funds match your search.':'No mutual-fund holdings found.');
-}
-function applyPortfolio(p){state.portfolio=p;renderPortfolio();if(p.errors.length)reportError('portfolio',p.errors.join(' · '));else clearError('portfolio')}
 
 async function post(url,body,button,done){
   button.disabled=true;
@@ -211,7 +201,6 @@ function connectLive(){
   const events=new EventSource('/api/events');
   events.addEventListener('open',()=>{setLive(true);clearError('stream')});
   events.addEventListener('status',event=>{setLive(true);clearError('stream');renderStatus(JSON.parse(event.data))});
-  events.addEventListener('portfolio',event=>applyPortfolio(JSON.parse(event.data)));
   events.addEventListener('error',()=>{setLive(false);$('lastUpdated').textContent='Connection to the engine lost · reconnecting…';reportError('stream','Live connection lost; reconnecting')});
 }
 document.querySelectorAll('.view-tab').forEach(button=>button.addEventListener('click',()=>{
@@ -219,9 +208,4 @@ document.querySelectorAll('.view-tab').forEach(button=>button.addEventListener('
   document.querySelectorAll('.view-panel').forEach(panel=>{const a=panel.id===`${button.dataset.view}View`;panel.hidden=!a;panel.classList.toggle('active',a)});
   if(button.dataset.view==='backtest')loadBacktest();
 }));
-document.querySelectorAll('.subtab').forEach(button=>button.addEventListener('click',()=>{
-  document.querySelectorAll('.subtab').forEach(tab=>{const a=tab===button;tab.classList.toggle('active',a);tab.setAttribute('aria-selected',String(a))});
-  $('holdingsPanel').hidden=button.dataset.portfolioTab!=='holdings';$('fundsPanel').hidden=button.dataset.portfolioTab!=='mutual-funds';
-}));
-$('portfolioSearch').addEventListener('input',e=>{state.search=e.target.value.trim();renderPortfolio()});
 connectLive();

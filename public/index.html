@@ -20,7 +20,6 @@
       <button class="view-tab active" type="button" data-view="strategy" aria-selected="true">Strategy</button>
       <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
       <button class="view-tab" type="button" data-view="backtest" aria-selected="false">Backtest</button>
-      <button class="view-tab" type="button" data-view="portfolio" aria-selected="false">Broker portfolio</button>
     </nav>
     <div class="top-status">
       <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
@@ -78,20 +77,6 @@
       <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Historical simulation</span><h2>Latest backtest</h2></div></div><div id="backtest"><div class="empty-state">Loading…</div></div></article>
     </section>
 
-    <section id="portfolioView" class="view-panel" hidden>
-      <div id="portfolioSummary" class="summary-strip" aria-label="Broker portfolio summary"></div>
-      <section class="panel">
-        <div class="panel-heading">
-          <div><span class="eyebrow">Broker portfolio</span><h2>Investments</h2></div>
-          <label class="search-field"><span class="sr-only">Search investments</span><input id="portfolioSearch" type="search" placeholder="Search stocks or funds"></label>
-        </div>
-        <div class="subtabs" role="tablist" aria-label="Investment type">
-          <button class="subtab active" type="button" data-portfolio-tab="holdings" aria-selected="true">Equity holdings <span id="holdingCount">0</span></button>
-          <button class="subtab" type="button" data-portfolio-tab="mutual-funds" aria-selected="false">Mutual funds <span id="fundCount">0</span></button>
-        </div>
-        <div id="holdingsPanel" class="table-wrap"><div class="empty-state">Loading equity holdings…</div></div>
-        <div id="fundsPanel" class="table-wrap" hidden><div class="empty-state">Loading mutual funds…</div></div>
-      </section>
     </section>
   </main>
 
