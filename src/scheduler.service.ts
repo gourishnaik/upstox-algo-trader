@@ -1,59 +1,198 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
+import { hostname } from 'os';
+import { join } from 'path';
+import { describeConfig, loadConfig, ORDER_TAG_PREFIX } from './config';
+import { istDate, istTime, isTradingDay } from './core/calendar';
+import { ExecutionService, isFinal } from './execution.service';
 import { MarketDataService } from './market-data.service';
-import { RiskService } from './risk.service';
+import { isManaged, RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
 import { UpstoxService } from './upstox.service';
-import { ORDER_TAG_PREFIX, STRATEGY } from './config';
-import { OrderRecord } from './domain';
 
+const f2 = (x: number | undefined) => (x === undefined || !Number.isFinite(x) ? '-' : x.toFixed(2));
+
+/**
+ * Drives the strategy on IST wall-clock time:
+ *   08:30-open   refresh instruments, holidays and the daily signal; reconcile with the broker
+ *   open-close   every MONITOR_INTERVAL_SECONDS: price exits, indicator exits, entries in window
+ *   close+5min   reconcile, daily summary, preview signal from today's completed candle
+ * Jobs keyed "once per day" are kept in memory; after a restart they run again, and each is
+ * idempotent (signals are recomputed, orders are guarded by tags and persisted state).
+ */
 @Injectable()
-export class SchedulerService implements OnModuleInit,OnModuleDestroy {
-  private timer?:NodeJS.Timeout;private busy=false;private completed=new Set<string>();
-  constructor(private store:StoreService,private upstox:UpstoxService,private marketData:MarketDataService,private strategy:StrategyService,private risk:RiskService){}
-  onModuleInit(){if(process.env.AUTO_START!=='true'){this.store.log('Automation scheduler is OFF','WARN');return;}this.timer=setInterval(()=>void this.tick(),15000);void this.bootstrap();this.store.log(`Automation scheduler started: accumulating ${STRATEGY.etfSymbol}`);}
-  onModuleDestroy(){if(this.timer)clearInterval(this.timer);}
-  private async bootstrap(){try{if(!this.marketData.etfKey())await this.marketData.refreshInstruments();await this.marketData.refreshMarketHolidays();await this.reconcile();}catch(error){this.store.log(`Automation bootstrap: ${(error as Error).message}`,'ERROR');}}
-  private async tick(){if(this.busy||!this.upstox.token())return;this.busy=true;try{const now=new Date(),date=this.istDate(now),time=this.istTime(now);if(!this.isTradingDay(date))return;
-    if(time>='08:40'&&time<'09:15')await this.once(`${date}:references`,async()=>{await this.marketData.refreshInstruments();await this.marketData.refreshMarketHolidays();});
-    if(time>='09:15'&&time<'09:30')await this.once(`${date}:opening-reconcile`,()=>this.reconcile());
-    if(time>=STRATEGY.buyWindowStart&&time<STRATEGY.buyWindowEnd)await this.once(`${date}:invest`,async()=>{await this.reconcile();await this.strategy.invest(date);});
-    if(time>='09:15'&&time<='15:30')await this.trackPrice(date);
-    if(time>='15:31'&&time<'16:00')await this.once(`${date}:closing-reconcile`,()=>this.reconcile());
-  }catch(error){this.store.log(`Scheduler: ${(error as Error).message}`,'ERROR');}finally{this.busy=false;}}
-  private async trackPrice(date:string){const key=this.marketData.etfKey();if(!key)return;const prices=await this.upstox.prices([key]);if(prices[key])this.risk.track(prices,date);}
-  /**
-   * Syncs local order fills with Upstox, books fills that arrived after an order was recorded
-   * (or orders placed before a crash), and shrinks the position if the broker holds fewer units.
-   */
-  private async reconcile(){
-    const [brokerOrders,brokerPositions,holdings]:any=await Promise.all([this.upstox.orders(),this.upstox.positions().catch(()=>[]),this.upstox.holdings().catch(()=>[])]),brokerQty=new Map<string,number>();
-    // Holdings bought yesterday sit in t1_quantity until settlement; count them so they are not mistaken for a sale.
-    for(const row of brokerPositions){const key=row.instrument_token||row.instrument_key;if(key)brokerQty.set(key,Math.max(brokerQty.get(key)||0,Number(row.quantity||0)));}
-    for(const row of holdings){const key=row.instrument_token||row.instrument_key;if(key)brokerQty.set(key,Math.max(brokerQty.get(key)||0,Number(row.quantity||0)+Number(row.t1_quantity||0)));}
-    const lateFills:{order:OrderRecord;date:string}[]=[];
-    this.store.update(s=>{
-      for(const order of s.orders.filter(x=>x.brokerOrderId)){
-        const broker=brokerOrders.find((x:any)=>x.order_id===order.brokerOrderId);if(!broker)continue;
-        const before=order.filledQuantity||0,filled=Number(broker.filled_quantity),average=Number(broker.average_price);
-        order.status=String(broker.status||order.status).toUpperCase();
-        if(Number.isFinite(filled))order.filledQuantity=filled;
-        if(Number.isFinite(average)&&average>0)order.executedPrice=average;
-        if(order.side==='BUY'&&order.tag.startsWith(ORDER_TAG_PREFIX)&&(order.filledQuantity||0)>before)lateFills.push({order:{...order,filledQuantity:(order.filledQuantity||0)-before,charges:0,slippage:0},date:order.createdAt.slice(0,10)});
-      }
-      for(const broker of brokerOrders.filter((x:any)=>String(x.tag||'').startsWith(ORDER_TAG_PREFIX)&&String(x.transaction_type).toUpperCase()==='BUY'&&Number(x.filled_quantity)>0)){
-        if(s.orders.some(x=>x.brokerOrderId===broker.order_id))continue;
-        const symbol=String(broker.trading_symbol||broker.tradingsymbol||'').replace(/-EQ$/,''),price=Number(broker.average_price),quantity=Number(broker.filled_quantity);
-        const order:OrderRecord={id:crypto.randomUUID(),brokerOrderId:broker.order_id,instrumentKey:broker.instrument_token,symbol,side:'BUY',quantity,price,executedPrice:price,filledQuantity:quantity,status:String(broker.status).toUpperCase(),mode:this.upstox.mode(),tag:broker.tag,createdAt:new Date().toISOString(),reason:'RECOVERED_BUY'};
-        s.orders.unshift(order);lateFills.push({order,date:order.createdAt.slice(0,10)});
-      }
-    });
-    for(const fill of lateFills){this.strategy.recordBuy(fill.order,fill.date);this.store.log(`Reconciled late fill: ${fill.order.filledQuantity} ${fill.order.symbol}`);}
-    this.store.update(s=>{for(const position of s.positions.filter(x=>x.status==='OPEN')){const brokerQuantity=brokerQty.get(position.instrumentKey);if(brokerQuantity===undefined||brokerQuantity>=position.quantity)continue;position.quantity=brokerQuantity;if(brokerQuantity===0){position.status='CLOSED';position.exitDate=new Date().toISOString();position.exitReason='BROKER_RECONCILIATION';}}});
-    return {orders:brokerOrders.length,positions:brokerQty.size};
+export class SchedulerService implements OnModuleInit, OnModuleDestroy {
+  private timer?: NodeJS.Timeout;
+  private busy = false;
+  private completed = new Set<string>();
+  private lastHeartbeat = 0;
+  private lastWait = '';
+  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private strategy: StrategyService, private risk: RiskService, private execution: ExecutionService) {}
+
+  private get lockPath() { return join(this.store.dataDir, 'scheduler.lock'); }
+
+  onModuleInit() {
+    const cfg = loadConfig();
+    this.store.log('INFO', 'startup', `Conservative MA trend strategy: ${describeConfig(cfg)}`);
+    if (cfg.mode === 'LIVE' && !cfg.liveConfirmed) this.store.log('WARN', 'startup', 'TRADING_MODE=LIVE but LIVE_TRADING_CONFIRMATION is not set: no real orders will be placed');
+    const p = this.risk.openPosition();
+    if (p) this.store.log('INFO', 'startup', `Resuming open position: ${p.quantity} ${p.symbol} @ ${f2(p.entryPrice)}, stop ${f2(p.effectiveStop)}${p.trailingActive ? ' (trailing)' : ''}, target ${f2(p.target)}, high ${f2(p.highestPrice)}`);
+    if (process.env.AUTO_START !== 'true') { this.store.log('WARN', 'startup', 'AUTO_START is not true: the scheduler is OFF, no trading or monitoring'); return; }
+    if (!this.acquireLock()) return;
+    this.timer = setInterval(() => void this.tick(), cfg.monitorIntervalSeconds * 1000);
+    void this.bootstrap();
+    this.store.log('INFO', 'startup', `Scheduler started; tick every ${cfg.monitorIntervalSeconds}s`);
   }
-  private async once(key:string,job:()=>Promise<unknown>){if(this.completed.has(key))return;await job();this.completed.add(key);}
-  private isTradingDay(date:string){const day=new Date(`${date}T12:00:00+05:30`).getUTCDay();return day!==0&&day!==6&&!(this.store.get().marketHolidays||[]).includes(date);}
-  private istDate(date:Date){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);}
-  private istTime(date:Date){return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false}).format(date);}
+  onModuleDestroy() {
+    if (this.timer) clearInterval(this.timer);
+    this.releaseLock();
+  }
+
+  /** One scheduler per data directory: a second process would double every order. */
+  private acquireLock() {
+    try {
+      if (existsSync(this.lockPath)) {
+        const lock = JSON.parse(readFileSync(this.lockPath, 'utf8'));
+        const fresh = Date.now() - Date.parse(lock.heartbeat) < 90000;
+        if (fresh && !(lock.pid === process.pid && lock.host === hostname())) {
+          this.store.log('ERROR', 'startup', `Another scheduler (pid ${lock.pid} on ${lock.host}) holds ${this.lockPath}; this instance will not trade`);
+          return false;
+        }
+      }
+      this.heartbeatLock();
+      return true;
+    } catch (error) { this.store.log('ERROR', 'startup', `Scheduler lock failed: ${(error as Error).message}`); return false; }
+  }
+  private heartbeatLock() { writeFileSync(this.lockPath, JSON.stringify({ pid: process.pid, host: hostname(), heartbeat: new Date().toISOString() })); }
+  private releaseLock() {
+    try { if (existsSync(this.lockPath) && JSON.parse(readFileSync(this.lockPath, 'utf8')).pid === process.pid) unlinkSync(this.lockPath); } catch { /* ignore */ }
+  }
+
+  private async bootstrap() {
+    if (!this.upstox.token()) { this.store.log('WARN', 'startup', 'Upstox is not connected: open /api/auth/login to start market data and trading'); return; }
+    await this.step('bootstrap:instruments', () => this.marketData.refreshInstruments());
+    await this.step('bootstrap:holidays', () => this.marketData.refreshHolidays());
+    await this.step('bootstrap:signal', () => this.marketData.refreshSignal());
+    await this.step('bootstrap:reconcile', () => this.reconcile());
+  }
+
+  /** Runs a job and logs failures instead of throwing; returns false on failure. */
+  private async step(name: string, job: () => Promise<unknown>) {
+    try { await job(); return true; } catch (error) { this.store.log('ERROR', 'scheduler', `${name} failed: ${(error as Error).message}`); return false; }
+  }
+  private async once(key: string, job: () => Promise<unknown>) {
+    if (this.completed.has(key)) return;
+    if (await this.step(key, job)) this.completed.add(key);
+  }
+
+  async tick(now = new Date()) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.heartbeatLock();
+      const cfg = loadConfig(), date = istDate(now), time = istTime(now);
+      if (!this.upstox.token()) { this.waitLog('Waiting for Upstox login (/api/auth/login); positions are NOT being monitored'); return; }
+      if (!this.marketData.etfKey()) await this.once(`${date}:instruments`, () => this.marketData.refreshInstruments());
+      if (!this.store.get().holidaysUpdatedAt || this.store.get().holidaysUpdatedAt!.slice(0, 10) < date) {
+        if (!(await this.step(`${date}:holidays`, () => this.marketData.refreshHolidays())) && !this.store.get().marketHolidays) this.waitLog('Holiday calendar unavailable; using weekends only');
+      }
+      if (!isTradingDay(date, this.marketData.holidays())) { this.waitLog(`${date} is not a trading day (weekend or NSE holiday)`); return; }
+
+      if (time >= '08:30' && time < cfg.marketOpen) {
+        await this.once(`${date}:preopen`, async () => {
+          await this.marketData.refreshInstruments();
+          await this.marketData.refreshSignal(now);
+          await this.reconcile();
+        });
+      }
+      if (time >= cfg.marketOpen && time < cfg.marketClose) {
+        if (!this.marketData.signalFresh(date)) await this.once(`${date}:signal:${time.slice(0, 4)}`, () => this.marketData.refreshSignal(now));
+        if (this.execution.activeOrders().length) await this.step('reconcile', () => this.reconcile());
+        await this.strategy.onTick(now);
+        this.heartbeat(now);
+      }
+      if (time >= addMinutes(cfg.marketClose, 5) && time < '23:00') {
+        await this.once(`${date}:close`, async () => { await this.reconcile(); this.dailySummary(date); });
+        if (time >= addMinutes(cfg.marketClose, 30)) await this.once(`${date}:evening-signal`, () => this.marketData.refreshSignal(now));
+      }
+    } catch (error) {
+      this.store.log('ERROR', 'scheduler', `Tick failed: ${(error as Error).message}`, { stack: (error as Error).stack?.split('\n').slice(0, 4) });
+    } finally { this.busy = false; }
+  }
+
+  private waitLog(message: string) { if (this.lastWait !== message) { this.lastWait = message; this.store.log('INFO', 'scheduler', message); } }
+
+  /** Every 15 minutes in market hours: one line with price, position, stop and equity. */
+  private heartbeat(now: Date) {
+    if (Date.now() - this.lastHeartbeat < 15 * 60000) return;
+    this.lastHeartbeat = Date.now();
+    const cfg = loadConfig(), p = this.risk.openPosition(), gate = this.risk.gate(), quote = this.store.get().quotes?.[this.marketData.etfKey()];
+    this.store.log('INFO', 'heartbeat', `${istTime(now)} ${cfg.symbol} ${f2(quote?.price)} | ${p ? `holding ${p.quantity} @ ${f2(p.entryPrice)}, stop ${f2(p.effectiveStop)}${p.trailingActive ? ' (trailing)' : ''}, target ${f2(p.target)}, high ${f2(p.highestPrice)}, unrealised ${f2(p.quantity * ((p.lastPrice || p.entryPrice) - p.entryPrice))}` : 'flat'} | equity ${f2(this.risk.equity())} | day loss ${f2(gate.dailyLossPct * 100)}%, month DD ${f2(gate.monthlyDrawdownPct * 100)}%${gate.allowed ? '' : ` | entries blocked: ${gate.reasons.join('; ')}`}`);
+  }
+
+  private dailySummary(date: string) {
+    const book = this.store.book(), p = book.portfolio, pos = this.risk.openPosition();
+    const closedToday = book.positions.filter(x => x.status === 'CLOSED' && x.exitDate === date);
+    this.store.log('INFO', 'summary', `Day ${date} closed: equity ${f2(this.risk.equity())} (day start ${f2(p.dayStartEquity)}, ${f2(this.risk.equity() - p.dayStartEquity)}), cash ${f2(p.cash)}, realised total ${f2(p.realizedPnl)}, charges total ${f2(p.totalCharges)}; ${pos ? `open ${pos.quantity} ${pos.symbol}` : 'no position'}; ${closedToday.length} trade(s) closed today`);
+  }
+
+  /**
+   * Brings the book in line with the broker (LIVE only):
+   *  - refreshes every non-final order and books fills that arrived late;
+   *  - resolves PENDING_SUBMIT orders left by a crash by looking up their tag;
+   *  - adopts broker orders carrying our tag prefix that the book does not know;
+   *  - closes or shrinks the position if the broker holds fewer units than booked.
+   */
+  async reconcile() {
+    if (this.store.mode() !== 'LIVE') return;
+    const book = this.store.book();
+    for (const order of book.orders.filter(o => !isFinal(o) || (o.filledQuantity || 0) > (o.bookedQuantity || 0))) {
+      if (order.status === 'PENDING_SUBMIT' && !order.brokerOrderId) {
+        const broker = await this.execution.findByTag(order.tag);
+        if (broker) {
+          this.store.updateBook(b => { const o = b.orders.find(x => x.id === order.id)!; o.brokerOrderId = String(broker.order_id); o.status = 'OPEN'; });
+          this.store.log('WARN', 'reconcile', `Order ${order.tag} was sent before a restart; broker order ${broker.order_id} adopted`);
+        } else if (Date.now() - Date.parse(order.createdAt) > 120000) {
+          this.store.updateBook(b => { const o = b.orders.find(x => x.id === order.id)!; o.status = 'FAILED'; o.statusMessage = 'Not found at broker after restart'; });
+          this.store.log('WARN', 'reconcile', `Order ${order.tag} never reached the broker; marked FAILED`);
+          continue;
+        } else continue;
+      }
+      const refreshed = await this.execution.refresh(order.id).catch(error => { this.store.log('ERROR', 'reconcile', `Refresh of ${order.tag} failed: ${(error as Error).message}`); return undefined; });
+      if (refreshed && (refreshed.filledQuantity || 0) > (refreshed.bookedQuantity || 0)) {
+        this.store.log('WARN', 'reconcile', `Booking late fill for ${refreshed.tag}: ${(refreshed.filledQuantity || 0) - (refreshed.bookedQuantity || 0)} units`);
+        this.strategy.applyFill(refreshed);
+      }
+    }
+
+    const brokerOrders = await this.upstox.orders();
+    for (const broker of brokerOrders.filter(x => String(x.tag || '').startsWith(ORDER_TAG_PREFIX) && Number(x.filled_quantity) > 0)) {
+      if (this.store.book().orders.some(o => o.brokerOrderId === String(broker.order_id) || o.tag === broker.tag)) continue;
+      const adopted = this.execution.adoptBrokerOrder(broker);
+      this.strategy.applyFill(adopted);
+    }
+
+    const position = this.store.book().positions.find(isManaged);
+    if (position) {
+      const [holdings, positions]: any[] = await Promise.all([this.upstox.holdings().catch(() => undefined), this.upstox.positions().catch(() => undefined)]);
+      if (!holdings || !positions) { this.store.log('WARN', 'reconcile', 'Holdings unavailable; position check skipped'); return; }
+      let brokerQty = 0;
+      for (const row of holdings) if ((row.instrument_token || row.instrument_key) === position.instrumentKey) brokerQty += Number(row.quantity || 0) + Number(row.t1_quantity || 0);
+      for (const row of positions) if ((row.instrument_token || row.instrument_key) === position.instrumentKey && Number(row.quantity) > 0 && Number(row.day_buy_quantity || 0) > 0) brokerQty = Math.max(brokerQty, Number(row.quantity));
+      if (brokerQty < position.quantity) {
+        this.store.log('ERROR', 'reconcile', `Broker holds ${brokerQty} ${position.symbol} but the strategy booked ${position.quantity}; adjusting the position (units sold outside the strategy?)`);
+        this.store.updateBook(b => {
+          const p = b.positions.find(x => x.id === position.id)!;
+          p.quantity = brokerQty;
+          if (brokerQty === 0) { p.status = 'CLOSED'; p.exitDate = istDate(); p.exitTime = new Date().toISOString(); p.exitReason = 'BROKER_RECONCILIATION'; b.portfolio.lastExitDate = p.exitDate; }
+        });
+      } else this.store.log('INFO', 'reconcile', `Position check OK: broker holds ${brokerQty}, strategy ${position.quantity} ${position.symbol}`);
+    }
+  }
+}
+
+function addMinutes(hhmm: string, minutes: number) {
+  const [h, m] = hhmm.split(':').map(Number), total = h * 60 + m + minutes;
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }

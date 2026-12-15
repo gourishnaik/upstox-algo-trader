@@ -104,3 +104,26 @@ footer{display:flex;justify-content:space-between;gap:20px;padding:20px 0 34px;b
 .rules p{margin:0}
 .rules b{color:var(--text)}
 @media(prefers-reduced-motion:reduce){.live-badge.live i{animation:none}}
+/* MA trend strategy */
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kv div{padding:12px 14px;border:1px solid var(--line-soft);border-radius:12px;background:rgba(9,22,18,.6)}
+.kv span{display:block;color:var(--muted);font-size:11px}
+.kv strong{display:block;font:700 17px Manrope,sans-serif;margin-top:3px;font-variant-numeric:tabular-nums}
+.kv small{display:block;color:var(--muted);font-size:10px;margin-top:2px}
+.level-bar{position:relative;height:38px;margin:18px 4px 26px;border-radius:8px;background:linear-gradient(90deg,rgba(251,129,129,.18),rgba(110,231,183,.08) 50%,rgba(110,231,183,.22))}
+.level-bar i{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--muted)}
+.level-bar i b{position:absolute;top:44px;transform:translateX(-50%);font-size:10px;font-style:normal;white-space:nowrap;color:var(--muted)}
+.level-bar i.stop{background:var(--red)}.level-bar i.stop b{color:var(--red)}
+.level-bar i.target{background:var(--mint)}.level-bar i.target b{color:var(--mint)}
+.level-bar i.price{background:var(--text);width:3px}.level-bar i.price b{color:var(--text);top:-18px}
+.level-bar i.high{background:var(--amber)}.level-bar i.high b{color:var(--amber);top:-18px}
+.blockers{margin:0;padding-left:18px;color:var(--muted);font-size:12px;display:grid;gap:4px}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:10px;font-weight:700;letter-spacing:.05em;background:var(--surface-3);color:var(--muted)}
+.pill.on{background:rgba(110,231,183,.15);color:var(--mint)}
+.pill.warn{background:rgba(246,199,107,.15);color:var(--amber)}
+.pill.bad{background:rgba(251,129,129,.15);color:var(--red)}
+.log-level.trade{color:var(--blue)}
+.log-level.debug{color:var(--muted)}
+.log small.cat{color:var(--muted);font-size:10px;margin-right:6px;text-transform:uppercase;letter-spacing:.06em}
+.filter{border:1px solid var(--line);background:#091612;color:var(--text);padding:8px 10px;border-radius:9px}
+.stack{display:grid;gap:14px}

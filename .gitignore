@@ -2,4 +2,10 @@ node_modules/
 dist/
 .env
 data/*.json
+data/*.lock
+data/history/
+data/logs/
+data/reports/
 !data/.gitkeep
+.worktrees/
+.env.backup*

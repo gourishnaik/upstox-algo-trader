@@ -1,49 +1,111 @@
-import { Body, Controller, Get, MessageEvent, Post, Query, Redirect, Sse } from '@nestjs/common';
-import { Observable, auditTime, catchError, from, interval, map, merge, of, share, startWith, switchMap, timer } from 'rxjs';
+import { BadRequestException, Body, Controller, Get, MessageEvent, Post, Query, Redirect, Sse } from '@nestjs/common';
 import { randomBytes } from 'crypto';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
+import { Observable, auditTime, catchError, from, interval, map, merge, of, share, startWith, switchMap, timer } from 'rxjs';
+import { describeConfig, loadConfig } from './config';
+import { istDate } from './core/calendar';
+import { LogLevel } from './domain';
+import { MarketDataService } from './market-data.service';
 import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
+import { StrategyService } from './strategy.service';
 import { UpstoxService } from './upstox.service';
-import { MarketDataService } from './market-data.service';
-import { STRATEGY } from './config';
 
 @Controller('api')
 export class AppController {
   /** Broker portfolio polled every 30 s while any dashboard is open, shared across open tabs. */
-  private readonly portfolio$:Observable<MessageEvent>;
-  constructor(private store:StoreService,private upstox:UpstoxService,private marketData:MarketDataService,private risk:RiskService){
-    this.portfolio$=timer(0,30000).pipe(switchMap(()=>from(this.portfolio()).pipe(catchError(error=>of({holdings:[],mutualFunds:[],errors:[(error as Error).message],updatedAt:new Date().toISOString()})))),map(data=>({type:'portfolio',data})),share());
+  private readonly portfolio$: Observable<MessageEvent>;
+  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private risk: RiskService, private strategy: StrategyService) {
+    this.portfolio$ = timer(0, 30000).pipe(
+      switchMap(() => from(this.portfolio()).pipe(catchError(error => of({ holdings: [], mutualFunds: [], errors: [(error as Error).message], updatedAt: new Date().toISOString() })))),
+      map(data => ({ type: 'portfolio', data })), share());
   }
-  /**
-   * Live dashboard stream (server-sent events). Status is pushed whenever engine state changes,
-   * batched to at most two per second, and re-sent every 15 s so the session state stays current.
-   */
-  @Sse('events') events():Observable<MessageEvent>{
-    const status$=merge(this.store.changes.pipe(auditTime(500)),interval(15000)).pipe(startWith(undefined),map(()=>({type:'status',data:this.status()})));
-    return merge(status$,this.portfolio$);
+
+  /** Live dashboard stream: status on every engine change (max 2/s) and every 15 s; portfolio every 30 s. */
+  @Sse('events') events(): Observable<MessageEvent> {
+    const status$ = merge(this.store.changes.pipe(auditTime(500)), interval(15000)).pipe(startWith(undefined), map(() => ({ type: 'status', data: this.status() })));
+    return merge(status$, this.portfolio$);
   }
-  @Get('status') status(){
-    const authenticated=!!this.upstox.token(),gate=this.risk.gate(authenticated),s=this.store.get(),key=this.marketData.etfKey();
-    return {mode:this.upstox.mode(),authenticated,
-      strategy:{etfSymbol:STRATEGY.etfSymbol,instrumentKey:key,lastPrice:s.lastPrices?.[key],buyWindow:`${STRATEGY.buyWindowStart}–${STRATEGY.buyWindowEnd} IST`,cashBufferPercent:STRATEGY.cashBufferPct*100,lastBuyDate:s.portfolio.lastBuyDate},
-      gate,portfolio:s.portfolio,positions:s.positions,orders:s.orders,logs:s.logs.slice(0,100)};
-  }
-  @Get('auth/login') @Redirect() login(){const state=randomBytes(24).toString('hex');this.store.update(s=>s.oauthState=state);return {url:this.upstox.authUrl(state)};}
-  @Get('auth/callback') @Redirect('/') async callback(@Query('code')code:string,@Query('state')state:string){if(!code||state!==this.store.get().oauthState)throw new Error('Invalid OAuth callback state');await this.upstox.exchangeCode(code);this.store.update(s=>{s.portfolio.disabled=false;delete s.portfolio.disableReason;});this.store.log('Upstox authentication completed; entries resumed');return {url:'/'};}
-  @Post('controls/pause') pause(@Body()b:{reason?:string}){return this.store.update(s=>{s.portfolio.disabled=true;s.portfolio.disableReason=b.reason||'Stopped from dashboard';});}
-  @Get('broker/reconcile') async reconcile(){return Promise.all([this.upstox.holdings(),this.upstox.orders(),this.upstox.funds()]).then(([holdings,orders,funds])=>({holdings,orders,funds}));}
-  @Get('broker/portfolio') async portfolio(){
-    const [equityResult,mfResult]=await Promise.allSettled([this.upstox.holdings(),this.upstox.mutualFundHoldings()]);
-    const errors:string[]=[];
-    if(equityResult.status==='rejected')errors.push(`Equity holdings: ${equityResult.reason?.message||'unavailable'}`);
-    if(mfResult.status==='rejected')errors.push(`Mutual funds: ${mfResult.reason?.message||'unavailable'}`);
-    const equity=equityResult.status==='fulfilled'&&Array.isArray(equityResult.value)?equityResult.value:[];
-    const mutualFunds=mfResult.status==='fulfilled'&&Array.isArray(mfResult.value)?mfResult.value:[];
+
+  @Get('status') status() {
+    const cfg = loadConfig(), s = this.store.get(), book = this.store.book(), key = this.marketData.etfKey();
+    const position = this.risk.openPosition();
+    const etfQuote = s.quotes?.[key], indexQuote = s.quotes?.[cfg.indexInstrumentKey];
+    const gate = this.risk.gate();
+    const blockers = etfQuote && indexQuote ? this.strategy.entryBlockers(new Date(), etfQuote.price, indexQuote.price) : ['No market quote yet'];
     return {
-      holdings:equity.map((x:any)=>({symbol:x.trading_symbol||x.tradingsymbol,company:x.company_name,quantity:Number(x.quantity||0),averagePrice:Number(x.average_price||0),lastPrice:Number(x.last_price||0),pnl:Number(x.pnl||0),dayChangePercent:Number(x.day_change_percentage||0),value:Number(x.quantity||0)*Number(x.last_price||0)})),
-      mutualFunds:mutualFunds.map((x:any)=>({fund:x.fund,quantity:Number(x.quantity||0),averagePrice:Number(x.average_price||0),lastPrice:Number(x.last_price||0),lastPriceDate:x.last_price_date,pnl:Number(x.pnl||0),value:Number(x.quantity||0)*Number(x.last_price||0)})),
-      errors,
-      updatedAt:new Date().toISOString(),
+      mode: cfg.mode, liveConfirmed: cfg.liveConfirmed, authenticated: !!this.upstox.token(), autoStart: process.env.AUTO_START === 'true',
+      config: {
+        summary: describeConfig(cfg), symbol: cfg.symbol, instrumentKey: key, indexInstrumentKey: cfg.indexInstrumentKey,
+        emaFast: cfg.emaFast, emaSlow: cfg.emaSlow, emaTrend: cfg.emaTrend,
+        stopLossPct: cfg.stopLossPct * 100, profitTargetPct: cfg.profitTargetPct * 100, trailingEnabled: cfg.trailingEnabled,
+        trailingActivationPct: cfg.trailingActivationPct * 100, trailingDistancePct: cfg.trailingDistancePct * 100,
+        maxHoldingDays: cfg.maxHoldingDays, reentryCooldownDays: cfg.reentryCooldownDays, maxAllocationPct: cfg.maxAllocationPct * 100,
+        maxRiskPerTradePct: cfg.maxRiskPerTradePct * 100, maxDailyLossPct: cfg.maxDailyLossPct * 100, maxMonthlyDrawdownPct: cfg.maxMonthlyDrawdownPct * 100,
+        buyWindow: `${cfg.buyWindowStart}–${cfg.buyWindowEnd} IST`, indicatorExitTime: cfg.indicatorExitTime,
+      },
+      market: { etf: etfQuote, index: indexQuote, today: istDate(), signalFresh: this.marketData.signalFresh() },
+      signal: s.signal, signalUpdatedAt: s.signalUpdatedAt,
+      equity: this.risk.equity(), gate, entryBlockers: blockers,
+      portfolio: book.portfolio, position,
+      closedPositions: book.positions.filter(p => p.status === 'CLOSED').slice(0, 50),
+      orders: book.orders.slice(0, 100),
+      logs: s.logs.slice(0, 200),
+    };
+  }
+
+  @Get('logs') logs(@Query('level') level?: string, @Query('category') category?: string, @Query('date') date?: string, @Query('limit') limit = '500') {
+    const max = Math.min(5000, Math.max(1, Number(limit) || 500));
+    const day = date || new Date().toISOString().slice(0, 10);
+    const file = join(this.store.dataDir, 'logs', `${day}.jsonl`);
+    const rows = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    return rows.filter(r => (!level || r.level === (level.toUpperCase() as LogLevel)) && (!category || r.category === category)).slice(-max).reverse();
+  }
+
+  @Get('backtest/latest') backtest() {
+    const file = join(this.store.dataDir, 'reports', 'backtest-latest.json');
+    if (!existsSync(file)) return { available: false, hint: 'Run: npm run backtest' };
+    const result = JSON.parse(readFileSync(file, 'utf8'));
+    return { available: true, metrics: result.metrics, options: result.options, trades: result.trades, adjustedBars: result.adjustedBars };
+  }
+
+  @Get('auth/login') @Redirect() login() {
+    const state = randomBytes(24).toString('hex');
+    this.store.update(s => { s.oauthState = state; });
+    return { url: this.upstox.authUrl(state) };
+  }
+  @Get('auth/callback') @Redirect('/') async callback(@Query('code') code: string, @Query('state') state: string) {
+    if (!code || state !== this.store.get().oauthState) throw new BadRequestException('Invalid OAuth callback state');
+    await this.upstox.exchangeCode(code);
+    this.store.log('INFO', 'auth', 'Upstox authentication completed');
+    return { url: '/' };
+  }
+
+  /** Blocks new purchases until resumed. Protective exits keep running. `flatten` also sells now. */
+  @Post('controls/emergency-stop') async emergencyStop(@Body() body: { reason?: string; flatten?: boolean }) {
+    this.risk.setEmergencyStop(true, body?.reason || 'Stopped from dashboard');
+    if (body?.flatten && this.risk.openPosition()) await this.strategy.manualExit();
+    return this.status();
+  }
+  @Post('controls/resume') resume() { this.risk.setEmergencyStop(false); return this.status(); }
+  @Post('controls/exit-position') async exitPosition() { await this.strategy.manualExit(); return this.status(); }
+
+  @Get('broker/reconcile') async reconcile() {
+    const [holdings, orders, funds] = await Promise.all([this.upstox.holdings(), this.upstox.orders(), this.upstox.funds()]);
+    return { holdings, orders, funds };
+  }
+  @Get('broker/portfolio') async portfolio() {
+    const [equityResult, mfResult] = await Promise.allSettled([this.upstox.holdings(), this.upstox.mutualFundHoldings()]);
+    const errors: string[] = [];
+    if (equityResult.status === 'rejected') errors.push(`Equity holdings: ${equityResult.reason?.message || 'unavailable'}`);
+    if (mfResult.status === 'rejected') errors.push(`Mutual funds: ${mfResult.reason?.message || 'unavailable'}`);
+    const equity = equityResult.status === 'fulfilled' && Array.isArray(equityResult.value) ? equityResult.value : [];
+    const mutualFunds = mfResult.status === 'fulfilled' && Array.isArray(mfResult.value) ? mfResult.value : [];
+    return {
+      holdings: equity.map((x: any) => ({ symbol: x.trading_symbol || x.tradingsymbol, company: x.company_name, quantity: Number(x.quantity || 0), averagePrice: Number(x.average_price || 0), lastPrice: Number(x.last_price || 0), pnl: Number(x.pnl || 0), dayChangePercent: Number(x.day_change_percentage || 0), value: Number(x.quantity || 0) * Number(x.last_price || 0) })),
+      mutualFunds: mutualFunds.map((x: any) => ({ fund: x.fund, quantity: Number(x.quantity || 0), averagePrice: Number(x.average_price || 0), lastPrice: Number(x.last_price || 0), lastPriceDate: x.last_price_date, pnl: Number(x.pnl || 0), value: Number(x.quantity || 0) * Number(x.last_price || 0) })),
+      errors, updatedAt: new Date().toISOString(),
     };
   }
 }

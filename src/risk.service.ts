@@ -1,35 +1,58 @@
 import { Injectable } from '@nestjs/common';
+import { loadConfig } from './config';
+import { istDate, monthOf } from './core/calendar';
+import { riskGate, RiskGate } from './core/strategy-core';
+import { Position } from './domain';
 import { StoreService } from './store.service';
 
+export const isManaged = (p: Position) => p.status === 'OPEN' && p.strategy !== undefined;
+
 /**
- * A long-term ETF holding is expected to fall 30% or more in bad years, so there are no
- * drawdown or daily-loss halts that would stop buying (or force selling) in a dip.
- * New buys are blocked only by the operator's Stop button or a missing broker session.
- * Equity and drawdown are tracked for the dashboard.
+ * Strategy equity and risk limits. Equity = strategy cash + open position at the latest price.
+ * Daily loss is measured from the equity at the start of the IST day; monthly drawdown from the
+ * highest equity of the calendar month. Breaching either blocks new buys; exits always run.
  */
 @Injectable()
 export class RiskService {
-  constructor(private store:StoreService){}
-  equity(prices:Record<string,number>=this.store.get().lastPrices||{}){
-    const s=this.store.get();
-    return s.portfolio.cash+s.positions.filter(p=>p.status==='OPEN').reduce((v,p)=>v+(prices[p.instrumentKey]||p.entryPrice)*p.quantity,0);
+  constructor(private store: StoreService) {}
+
+  openPosition() { return this.store.book().positions.find(isManaged); }
+
+  equity() {
+    const book = this.store.book(), p = this.openPosition();
+    return book.portfolio.cash + (p ? p.quantity * (p.lastPrice || p.entryPrice) : 0);
   }
-  gate(brokerConnected=true){
-    const p=this.store.get().portfolio,equity=this.equity(),drawdown=p.peakEquity>0?Math.max(0,(p.peakEquity-equity)/p.peakEquity):0;
-    const reasons:string[]=[];
-    if(p.disabled)reasons.push(p.disableReason||'Manually disabled');
-    if(!brokerConnected)reasons.push('Broker disconnected');
-    return {allowed:reasons.length===0,reasons,equity,drawdown};
-  }
-  /** Saves the latest prices and rolls equity, peak and previous-day equity forward. */
-  track(prices:Record<string,number>,date:string){
-    this.store.update(s=>{
-      s.lastPrices={...(s.lastPrices||{}),...prices};
-      const p=s.portfolio;
-      if(p.equityDate!==date){p.previousDayEquity=p.lastEquity??p.previousDayEquity;p.equityDate=date;}
-    });
-    const equity=this.equity();
-    this.store.update(s=>{s.portfolio.lastEquity=equity;s.portfolio.peakEquity=Math.max(s.portfolio.peakEquity,equity);});
+
+  /** Rolls the daily and monthly references forward and records peak equity. */
+  track(now = new Date()) {
+    const date = istDate(now), month = monthOf(date), equity = this.equity();
+    const book = this.store.book(), p = book.portfolio;
+    const newDay = p.equityDate !== date, newMonth = p.equityMonth !== month;
+    if (newDay || newMonth || p.lastEquity !== equity) {
+      this.store.updateBook(b => {
+        const q = b.portfolio;
+        if (newDay) { q.dayStartEquity = q.lastEquity ?? equity; q.equityDate = date; }
+        if (newMonth) { q.monthPeakEquity = q.lastEquity ?? equity; q.equityMonth = month; }
+        q.lastEquity = equity;
+        q.peakEquity = Math.max(q.peakEquity, equity);
+        q.monthPeakEquity = Math.max(q.monthPeakEquity, equity);
+      });
+      if (newDay) this.store.log('INFO', 'risk', `New session ${date}: day-start equity ${book.portfolio.dayStartEquity.toFixed(2)}, month peak ${book.portfolio.monthPeakEquity.toFixed(2)}`);
+    }
     return equity;
+  }
+
+  gate(): RiskGate {
+    const p = this.store.book().portfolio, equity = this.equity();
+    return riskGate({ equity, dayStartEquity: p.dayStartEquity, monthPeakEquity: p.monthPeakEquity, emergencyStop: p.emergencyStop, emergencyReason: p.emergencyReason, cfg: loadConfig() });
+  }
+
+  setEmergencyStop(on: boolean, reason?: string) {
+    this.store.updateBook(b => {
+      b.portfolio.emergencyStop = on;
+      if (on) { b.portfolio.emergencyReason = reason || 'Emergency stop'; b.portfolio.emergencyAt = new Date().toISOString(); }
+      else { delete b.portfolio.emergencyReason; delete b.portfolio.emergencyAt; }
+    });
+    this.store.log(on ? 'WARN' : 'INFO', 'risk', on ? `EMERGENCY STOP activated: ${reason || 'no reason given'}. New purchases are blocked; protective exits keep running.` : 'Emergency stop cleared; new purchases allowed again (subject to risk limits)');
   }
 }

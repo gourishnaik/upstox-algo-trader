@@ -1,179 +1,206 @@
 const $=id=>document.getElementById(id);
-const money=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0});
+const money=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:2});
+const money0=new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0});
 const number=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
-const state={portfolio:{holdings:[],mutualFunds:[],errors:[]},search:'',lastErrors:{}};
+const state={portfolio:{holdings:[],mutualFunds:[],errors:[]},search:'',lastErrors:{},status:null,logFilter:''};
 let toastTimer;
 
-// Live updates arrive continuously; only toast an error when it is new, so a persistent failure does not flash on every update.
-function reportError(key,message){
-  if(state.lastErrors[key]!==message)showToast(message,true);
-  state.lastErrors[key]=message;
-}
+function reportError(key,message){if(state.lastErrors[key]!==message)showToast(message,true);state.lastErrors[key]=message}
 function clearError(key){delete state.lastErrors[key]}
-
 const escapeHtml=value=>String(value??'').replace(/[&<>'"]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
-const formatMoney=value=>money.format(Number(value)||0);
-const formatNumber=value=>number.format(Number(value)||0);
+const fm=value=>Number.isFinite(Number(value))&&value!==null&&value!==undefined?money.format(Number(value)):'–';
+const fm0=value=>money0.format(Number(value)||0);
+const fn=value=>number.format(Number(value)||0);
+const pct=(value,digits=2)=>Number.isFinite(Number(value))?`${Number(value).toFixed(digits)}%`:'–';
 const tone=value=>Number(value)>0?'positive':Number(value)<0?'negative':'neutral';
 const empty=message=>`<div class="empty-state">${escapeHtml(message)}</div>`;
+const kv=items=>`<div class="kv">${items.map(([label,value,note,cls])=>`<div><span>${escapeHtml(label)}</span><strong class="${cls||''}">${value}</strong>${note?`<small>${escapeHtml(note)}</small>`:''}</div>`).join('')}</div>`;
+const clock=()=>new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
 
 function renderTable(rows,columns,emptyMessage='Nothing here yet.'){
   if(!rows.length)return empty(emptyMessage);
-  return `<table><thead><tr>${columns.map(column=>`<th class="${column.numeric?'numeric':''}">${escapeHtml(column.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${columns.map(column=>`<td class="${column.numeric?'numeric':''} ${column.className||''}">${column.render?column.render(row):escapeHtml(column.value(row))}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  return `<table><thead><tr>${columns.map(c=>`<th class="${c.numeric?'numeric':''}">${escapeHtml(c.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${columns.map(c=>`<td class="${c.numeric?'numeric':''}">${c.render?c.render(row):escapeHtml(c.value(row))}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+function showToast(message,isError=false){const t=$('toast');t.textContent=message;t.className=`toast show${isError?' error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.className='toast',3600)}
+function metric(label,value,context,color='var(--mint)'){return `<article class="metric" style="--metric-color:${color}"><div class="metric-label"><span>${escapeHtml(label)}</span></div><strong class="metric-value">${value}</strong><p class="metric-context">${escapeHtml(context)}</p></article>`}
+async function request(url,options){const r=await fetch(url,options);const body=await r.json();if(!r.ok)throw new Error(Array.isArray(body.message)?body.message.join(', '):body.message||'Request failed');return body}
+
+/** Horizontal scale from stop to target with price and high markers. */
+function levelBar(p,price){
+  const lo=Math.min(p.initialStop,p.effectiveStop,price)*0.998,hi=Math.max(p.target,p.highestPrice,price)*1.002,at=x=>`${((x-lo)/(hi-lo)*100).toFixed(2)}%`;
+  const marks=[['stop',p.effectiveStop,`Stop ${fn(p.effectiveStop)}`],['target',p.target,`Target ${fn(p.target)}`],['',p.entryPrice,`Entry ${fn(p.entryPrice)}`],['high',p.highestPrice,`High ${fn(p.highestPrice)}`],['price',price,`Now ${fn(price)}`]];
+  if(p.effectiveStop>p.initialStop)marks.push(['',p.initialStop,`Initial ${fn(p.initialStop)}`]);
+  return `<div class="level-bar">${marks.map(([cls,x,label])=>`<i class="${cls}" style="left:${at(x)}"><b>${escapeHtml(label)}</b></i>`).join('')}</div>`;
 }
 
-function showToast(message,isError=false){
-  const toast=$('toast');
-  toast.textContent=message;
-  toast.className=`toast show${isError?' error':''}`;
-  clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>toast.className='toast',3200);
-}
-
-function metric(label,value,context,color='var(--mint)'){
-  return `<article class="metric" style="--metric-color:${color}"><div class="metric-label"><span>${escapeHtml(label)}</span></div><strong class="metric-value">${escapeHtml(value)}</strong><p class="metric-context">${escapeHtml(context)}</p></article>`;
-}
-
-async function request(url,options){
-  const response=await fetch(url,options);
-  const body=await response.json();
-  if(!response.ok)throw new Error(Array.isArray(body.message)?body.message.join(', '):body.message||'Request failed');
-  return body;
-}
-
-const clock=()=>new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
-
-function renderStatus(data){
-  const connected=Boolean(data.authenticated),etf=data.strategy,stopped=Boolean(data.portfolio?.disabled);
-  $('mode').textContent=`${data.mode} mode`;
+function renderStatus(d){
+  state.status=d;
+  const c=d.config,connected=d.authenticated,p=d.position,stopped=d.portfolio.emergencyStop||!d.gate.allowed&&d.gate.reasons.some(r=>r.startsWith('Emergency'));
+  $('mode').textContent=d.mode==='LIVE'?(d.liveConfirmed?'LIVE · real orders':'LIVE · locked'):'PAPER mode';
+  $('mode').style.color=d.mode==='LIVE'&&d.liveConfirmed?'var(--red)':'';
   $('connectionBadge').classList.toggle('connected',connected);
   $('connectionBadge').innerHTML=`<i></i>${connected?'Upstox connected':'Broker disconnected'}`;
-  $('gate').textContent=data.gate.allowed?`Accumulating ${etf.etfSymbol}`:'Buying paused';
-  $('auth').textContent=connected?(data.gate.reasons.length?data.gate.reasons.join(' · '):`Idle strategy cash is invested in ${etf.etfSymbol} once a day, ${etf.buyWindow}.`):`Connect Upstox to trade and see your broker portfolio${data.gate.reasons.length?' · '+data.gate.reasons.join(' · '):''}`;
-  $('connect').hidden=connected&&!stopped;
-  $('connect').textContent=connected&&stopped?'Reconnect to resume':'Connect Upstox';
-  $('stopButton').hidden=!connected||stopped;
-  $('lastUpdated').textContent=`Live · engine updated ${clock()}`;
+  const price=d.market.etf?.price;
+  $('gate').textContent=p?`Holding ${fn(p.quantity)} ${p.symbol}`:stopped?'Emergency stop: entries blocked':!d.gate.allowed?'Entries blocked by risk limits':`Watching ${c.symbol} for a buy signal`;
+  $('auth').textContent=!connected?'Connect Upstox: market data, monitoring and orders need a live session.':!d.autoStart?'AUTO_START is off: nothing is monitored or traded.':p?`Stop ${fn(p.effectiveStop)}${p.trailingActive?' (trailing)':''} · target ${fn(p.target)} · monitored every few seconds during market hours`:d.entryBlockers.length?d.entryBlockers[0]:`A buy is allowed in the ${c.buyWindow} window.`;
+  $('connect').hidden=connected;
+  $('stopButton').hidden=d.portfolio.emergencyStop;
+  $('resumeButton').hidden=!d.portfolio.emergencyStop;
+  $('exitButton').hidden=!p||!connected;
+  $('lastUpdated').textContent=`Live · engine updated ${clock()}${d.market.etf?` · ${c.symbol} ${fn(price)} · Nifty ${fn(d.market.index?.price)}`:''}`;
 
-  const holding=data.positions.find(position=>position.status==='OPEN'&&position.instrumentKey===etf.instrumentKey);
-  const price=etf.lastPrice||holding?.entryPrice||0;
-  const value=holding?holding.quantity*price:0;
-  const pnl=holding?value-holding.quantity*holding.entryPrice:0;
+  const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0;
   $('metrics').innerHTML=[
-    metric('Strategy value',formatMoney(data.gate.equity),'ETF holding plus idle cash'),
-    metric('Idle cash',formatMoney(data.portfolio.cash),data.strategy.lastBuyDate?`Last buy attempt ${data.strategy.lastBuyDate}`:'Invested at the next buy window','var(--blue)'),
-    metric('Drawdown from peak',(data.gate.drawdown*100).toFixed(2)+'%','Expected to reach 30% in bad years','var(--amber)'),
-    metric(`${etf.etfSymbol} units`,formatNumber(holding?.quantity||0),etf.lastPrice?`Last price ${formatMoney(etf.lastPrice)}`:'Price updates during market hours','var(--mint-strong)')
+    metric('Strategy equity',fm0(d.equity),`Capital ${fm0(d.portfolio.configuredCapital)} · peak ${fm0(d.portfolio.peakEquity)}`),
+    metric('Cash',fm0(d.portfolio.cash),p?`Unrealised ${fm(unreal)}`:'Fully in cash','var(--blue)'),
+    metric('Realised P&L',`<span class="${tone(d.portfolio.realizedPnl)}">${fm(d.portfolio.realizedPnl)}</span>`,`Net of ${fm(d.portfolio.totalCharges)} charges · ${d.portfolio.consecutiveLosses} losses in a row`,'var(--mint-strong)'),
+    metric('Day loss / month DD',`${pct(d.gate.dailyLossPct*100)} / ${pct(d.gate.monthlyDrawdownPct*100)}`,`Limits ${pct(c.maxDailyLossPct)} / ${pct(c.maxMonthlyDrawdownPct)}`,d.gate.allowed?'var(--amber)':'var(--red)')
   ].join('');
 
-  $('holdingTitle').textContent=etf.etfSymbol;
-  $('positionCount').textContent=holding?1:0;
-  $('positions').innerHTML=renderTable(holding?[holding]:[],[
-    {label:'ETF',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol)}</b><small>Since ${new Date(x.entryDate).toLocaleDateString()}</small></div>`},
-    {label:'Units',numeric:true,render:x=>formatNumber(x.quantity)},
-    {label:'Average',numeric:true,render:x=>formatMoney(x.entryPrice)},
-    {label:'Last price',numeric:true,render:()=>formatMoney(price)},
-    {label:'Value',numeric:true,render:()=>formatMoney(value)},
-    {label:'P&L',numeric:true,render:()=>`<span class="${tone(pnl)}">${formatMoney(pnl)}</span>`}
-  ],`No ${etf.etfSymbol} units bought yet.`);
+  // Position
+  $('positionTitle').textContent=p?`${p.symbol} × ${fn(p.quantity)}`:'No open position';
+  $('trailingPill').className=`pill ${p?.trailingActive?'on':''}`;
+  $('trailingPill').textContent=p?.trailingActive?'TRAILING ACTIVE':c.trailingEnabled?`TRAILS AT +${fn(c.trailingActivationPct)}%`:'TRAILING OFF';
+  if(p){
+    const last=p.lastPrice||price||p.entryPrice;
+    $('position').innerHTML=levelBar(p,last)+kv([
+      ['Entry (avg fill)',fm(p.entryPrice),`${p.entryDate} · signal ${p.signalDate}`],
+      ['Last price',fm(last),p.lastPriceAt?new Date(p.lastPriceAt).toLocaleTimeString():''],
+      ['Effective stop',fm(p.effectiveStop),p.trailingActive?`${fn(c.trailingDistancePct)}% below high`:`initial −${fn(c.stopLossPct)}%`,'negative'],
+      ['Profit target',fm(p.target),`+${fn(c.profitTargetPct)}%`,'positive'],
+      ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100)],
+      ['Unrealised P&L',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,pct((last/p.entryPrice-1)*100)],
+      ['Planned risk',fm(p.plannedRisk),`entry charges ${fm(p.entryCharges)}`],
+    ]);
+  }else $('position').innerHTML=empty(d.portfolio.lastExitDate?`Flat since ${d.portfolio.lastExitDate}.`:'No position yet.');
+
+  // Entry check
+  $('entryTitle').textContent=p?'One position at a time':d.entryBlockers.length?'Not buying':'Ready to buy in the window';
+  $('entry').innerHTML=d.entryBlockers.length?`<ul class="blockers">${d.entryBlockers.map(r=>`<li>${escapeHtml(r)}</li>`).join('')}</ul>`:`<p class="supporting">All entry conditions hold. The engine buys during ${escapeHtml(c.buyWindow)}.</p>`;
+
+  // Signal
+  const s=d.signal;
+  $('signalTitle').textContent=s?`Signal · ${s.date}`:'Signal';
+  $('signalPill').className=`pill ${s?.entrySignal?'on':s?.crossDown?'bad':s?.trendValid?'':'warn'}`;
+  $('signalPill').textContent=!s?'–':s.entrySignal?'BUY SIGNAL':s.crossDown?'CROSS DOWN':s.trendValid?'UPTREND':'NO TREND';
+  $('signal').innerHTML=s?kv([
+    [`EMA ${c.emaFast}`,fn(s.emaFast),s.emaFast>s.emaSlow?`above EMA ${c.emaSlow}`:`below EMA ${c.emaSlow}`,s.emaFast>s.emaSlow?'positive':'negative'],
+    [`EMA ${c.emaSlow}`,fn(s.emaSlow),''],
+    [`${c.symbol} close`,fn(s.close),`EMA ${c.emaTrend} ${fn(s.emaTrend)}`,s.close>s.emaTrend?'positive':'negative'],
+    ['Nifty 50 close',fn(s.indexClose),`EMA ${c.emaTrend} ${fn(s.indexEmaTrend)}`,s.indexClose>s.indexEmaTrend?'positive':'negative'],
+    ['Data',d.market.signalFresh?'Fresh':'Stale',d.signalUpdatedAt?`updated ${new Date(d.signalUpdatedAt).toLocaleString()}`:'',d.market.signalFresh?'positive':'negative'],
+  ]):empty('No signal yet: it is computed from completed daily candles once Upstox is connected.');
+
   $('rules').innerHTML=`
-    <p><b>What it holds.</b> ${escapeHtml(etf.etfSymbol)}, an ETF tracking the NSE Nifty200 Momentum 30 index: the 30 Nifty 200 stocks with the strongest volatility-adjusted 6- and 12-month returns. The index rebalances every June and December inside the ETF.</p>
-    <p><b>When it buys.</b> Once per trading day, ${escapeHtml(etf.buyWindow)}, with all idle strategy cash, keeping ${formatNumber(etf.cashBufferPercent)}% back for charges. Raise the capital limit to add money.</p>
-    <p><b>When it sells.</b> Never. There is no stop-loss or target, so a fall is held through. Use Stop to pause new buys.</p>`;
+    <p><b>Buy</b> the session after EMA ${c.emaFast} crosses above EMA ${c.emaSlow}, with ${escapeHtml(c.symbol)} and Nifty 50 above their EMA ${c.emaTrend}, inside ${escapeHtml(c.buyWindow)}, if the trend still holds.</p>
+    <p><b>Size</b> ≤ ${fn(c.maxAllocationPct)}% of equity and ≤ ${fn(c.maxRiskPerTradePct)}% of equity at risk; cash only, no leverage; one position at a time.</p>
+    <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, target ${fn(c.profitTargetPct)}% above; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
+    <p><b>Exit</b> on stop, trailing stop, target, EMA ${c.emaFast}/${c.emaSlow} cross down (checked from ${escapeHtml(c.indicatorExitTime)}), or after ${c.maxHoldingDays} sessions.</p>
+    <p><b>Re-enter</b> only on a fresh signal after ${c.reentryCooldownDays} trading days. <b>Halt</b> new buys at ${fn(c.maxDailyLossPct)}% daily loss or ${fn(c.maxMonthlyDrawdownPct)}% monthly drawdown.</p>`;
 
-  $('orders').innerHTML=renderTable(data.orders.slice(0,30),[
-    {label:'Instrument',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol)}</b><small>${escapeHtml(x.reason)}</small></div>`},
-    {label:'Side',render:x=>`<span class="${x.side==='BUY'?'positive':'negative'}">${escapeHtml(x.side)}</span>`},
-    {label:'Qty',numeric:true,value:x=>x.filledQuantity??x.quantity},
-    {label:'Price',numeric:true,render:x=>formatMoney(x.executedPrice||x.price)},
-    {label:'Status',value:x=>x.status},
-    {label:'Mode',value:x=>x.mode},
-    {label:'Time',render:x=>new Date(x.createdAt).toLocaleString()}
+  $('trades').innerHTML=renderTable(d.closedPositions,[
+    {label:'Trade',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol)} × ${fn(x.entryQuantity)}</b><small>${escapeHtml(x.entryDate)} → ${escapeHtml(x.exitDate)}</small></div>`},
+    {label:'Entry',numeric:true,render:x=>fm(x.entryPrice)},
+    {label:'Exit',numeric:true,render:x=>fm(x.exitPrice)},
+    {label:'High',numeric:true,render:x=>fm(x.highestPrice)},
+    {label:'Reason',render:x=>`<span class="pill ${x.realizedPnl>0?'on':'bad'}">${escapeHtml(x.exitReason)}</span>`},
+    {label:'Charges',numeric:true,render:x=>fm((x.entryCharges||0)+(x.exitCharges||0))},
+    {label:'Net P&L',numeric:true,render:x=>`<span class="${tone(x.realizedPnl)}">${fm(x.realizedPnl)}</span>`},
+  ],'No closed trades yet.');
+  $('orders').innerHTML=renderTable(d.orders.slice(0,40),[
+    {label:'Order',render:x=>`<div class="instrument"><b>${escapeHtml(x.side)} ${escapeHtml(x.symbol)}</b><small>${escapeHtml(x.reason)} · ${escapeHtml(x.tag)}</small></div>`},
+    {label:'Qty',numeric:true,render:x=>`${fn(x.filledQuantity??0)}/${fn(x.quantity)}`},
+    {label:'Price',numeric:true,render:x=>fm(x.executedPrice||x.price)},
+    {label:'Charges',numeric:true,render:x=>fm(x.charges)},
+    {label:'Status',render:x=>`<span class="pill ${x.status==='COMPLETE'?'on':['REJECTED','FAILED'].includes(x.status)?'bad':'warn'}" title="${escapeHtml(x.statusMessage||'')}">${escapeHtml(x.status)}</span>`},
+    {label:'Time',render:x=>new Date(x.createdAt).toLocaleString()},
   ],'No strategy orders have been recorded.');
-  $('logs').innerHTML=data.logs.length?data.logs.slice(0,30).map(log=>`<div class="log"><span class="log-level ${escapeHtml(log.level.toLowerCase())}">${escapeHtml(log.level)}</span><p>${escapeHtml(log.message)}<time>${new Date(log.time).toLocaleString()}</time></p></div>`).join(''):empty('No engine events have been recorded.');
+  renderLogs();
 }
 
-function portfolioRows(){
-  const query=state.search.toLowerCase();
-  const holdings=state.portfolio.holdings.filter(item=>`${item.symbol} ${item.company}`.toLowerCase().includes(query));
-  const funds=state.portfolio.mutualFunds.filter(item=>item.fund.toLowerCase().includes(query));
-  return {holdings,funds};
+function renderLogs(){
+  const logs=(state.status?.logs||[]).filter(l=>!state.logFilter||l.level===state.logFilter);
+  $('logs').innerHTML=logs.length?logs.slice(0,120).map(l=>`<div class="log"><span class="log-level ${escapeHtml(l.level.toLowerCase())}">${escapeHtml(l.level)}</span><p><small class="cat">${escapeHtml(l.category||'')}</small>${escapeHtml(l.message)}<time>${new Date(l.time).toLocaleString()}</time></p></div>`).join(''):empty('No engine events for this filter.');
 }
 
+async function loadBacktest(){
+  try{
+    const r=await request('/api/backtest/latest');
+    if(!r.available){$('backtest').innerHTML=empty('No backtest yet. Run: npm run backtest   (Docker: docker compose exec trader npm run backtest)');return}
+    const m=r.metrics,f=x=>Number.isFinite(x)?x.toFixed(2):'∞';
+    $('backtest').innerHTML=kv([
+      ['Period',`${m.startDate} → ${m.endDate}`,`${m.years.toFixed(1)} years`],
+      ['Net profit',`<span class="${tone(m.netProfit)}">${fm0(m.netProfit)}</span>`,`${f(m.netProfitPct)}% on ${fm0(m.initialCapital)}`],
+      ['CAGR',`${f(m.cagrPct)}%`,`buy & hold ${f(m.benchmark.buyAndHoldCagrPct)}%`],
+      ['Max drawdown',`${f(m.maxDrawdownPct)}%`,`buy & hold ${f(m.benchmark.buyAndHoldMaxDrawdownPct)}%`],
+      ['Sharpe',f(m.sharpe),`risk-free ${m.riskFreeRatePct}%`],
+      ['Win rate',`${f(m.winRatePct)}%`,`${m.wins}W / ${m.losses}L of ${m.trades}`],
+      ['Profit factor',f(m.profitFactor),`expectancy ${fm(m.expectancy)}`],
+      ['Max consecutive losses',String(m.maxConsecutiveLosses),`wins ${m.maxConsecutiveWins}`],
+      ['Time in market',`${f(m.exposurePct)}%`,`avg hold ${f(m.averageSessionsHeld)} sessions`],
+      ['Charges',fm0(m.totalCharges),`${r.adjustedBars} bad bars cleaned`],
+    ])+`<div class="table-wrap" style="margin-top:16px">${renderTable(r.trades.slice().reverse(),[
+      {label:'Trade',render:x=>`<div class="instrument"><b>${escapeHtml(x.entryDate)} → ${escapeHtml(x.exitDate)}</b><small>signal ${escapeHtml(x.signalDate)} · ${x.sessionsHeld} sessions</small></div>`},
+      {label:'Qty',numeric:true,render:x=>fn(x.quantity)},
+      {label:'Entry',numeric:true,render:x=>fm(x.entryPrice)},
+      {label:'Exit',numeric:true,render:x=>fm(x.exitPrice)},
+      {label:'Reason',render:x=>`<span class="pill ${x.netPnl>0?'on':'bad'}">${escapeHtml(x.exitReason)}${x.gapExit?' · gap':''}</span>`},
+      {label:'Net P&L',numeric:true,render:x=>`<span class="${tone(x.netPnl)}">${fm(x.netPnl)}</span>`},
+    ])}</div>`;
+  }catch(error){$('backtest').innerHTML=empty(error.message)}
+}
+
+function portfolioRows(){const q=state.search.toLowerCase();return{holdings:state.portfolio.holdings.filter(i=>`${i.symbol} ${i.company}`.toLowerCase().includes(q)),funds:state.portfolio.mutualFunds.filter(i=>i.fund.toLowerCase().includes(q))}}
 function renderPortfolio(){
-  const allHoldings=state.portfolio.holdings;
-  const allFunds=state.portfolio.mutualFunds;
-  const holdingsValue=allHoldings.reduce((sum,item)=>sum+item.value,0);
-  const fundsValue=allFunds.reduce((sum,item)=>sum+item.value,0);
-  const totalPnl=[...allHoldings,...allFunds].reduce((sum,item)=>sum+item.pnl,0);
-  $('portfolioSummary').innerHTML=`<article class="summary-item"><span>Total investment value</span><strong>${formatMoney(holdingsValue+fundsValue)}</strong></article><article class="summary-item"><span>Equity / mutual funds</span><strong>${formatMoney(holdingsValue)} <small class="neutral">/ ${formatMoney(fundsValue)}</small></strong></article><article class="summary-item"><span>Unrealized P&amp;L</span><strong class="${tone(totalPnl)}">${formatMoney(totalPnl)}</strong></article>`;
-  $('holdingCount').textContent=allHoldings.length;
-  $('fundCount').textContent=allFunds.length;
-  const {holdings,funds}=portfolioRows();
-  $('holdingsPanel').innerHTML=renderTable(holdings,[
+  const all=state.portfolio.holdings,funds=state.portfolio.mutualFunds;
+  const hv=all.reduce((s,i)=>s+i.value,0),fv=funds.reduce((s,i)=>s+i.value,0),pnl=[...all,...funds].reduce((s,i)=>s+i.pnl,0);
+  $('portfolioSummary').innerHTML=`<article class="summary-item"><span>Total investment value</span><strong>${fm0(hv+fv)}</strong></article><article class="summary-item"><span>Equity / mutual funds</span><strong>${fm0(hv)} <small class="neutral">/ ${fm0(fv)}</small></strong></article><article class="summary-item"><span>Unrealized P&amp;L</span><strong class="${tone(pnl)}">${fm0(pnl)}</strong></article>`;
+  $('holdingCount').textContent=all.length;$('fundCount').textContent=funds.length;
+  const r=portfolioRows();
+  $('holdingsPanel').innerHTML=renderTable(r.holdings,[
     {label:'Instrument',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol||x.company)}</b><small>${escapeHtml(x.company||'Equity holding')}</small></div>`},
-    {label:'Qty',numeric:true,render:x=>formatNumber(x.quantity)},
-    {label:'Average',numeric:true,render:x=>formatMoney(x.averagePrice)},
-    {label:'Last price',numeric:true,render:x=>formatMoney(x.lastPrice)},
-    {label:'Value',numeric:true,render:x=>formatMoney(x.value)},
-    {label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${formatMoney(x.pnl)}</span>`},
+    {label:'Qty',numeric:true,render:x=>fn(x.quantity)},{label:'Average',numeric:true,render:x=>fm(x.averagePrice)},{label:'Last price',numeric:true,render:x=>fm(x.lastPrice)},
+    {label:'Value',numeric:true,render:x=>fm0(x.value)},{label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${fm0(x.pnl)}</span>`},
     {label:'Today',numeric:true,render:x=>`<span class="${tone(x.dayChangePercent)}">${Number(x.dayChangePercent).toFixed(2)}%</span>`}
   ],state.search?'No equity holdings match your search.':'No equity holdings found.');
-  $('fundsPanel').innerHTML=renderTable(funds,[
+  $('fundsPanel').innerHTML=renderTable(r.funds,[
     {label:'Fund',render:x=>`<div class="instrument"><b>${escapeHtml(x.fund)}</b><small>NAV date ${escapeHtml(x.lastPriceDate||'unavailable')}</small></div>`},
-    {label:'Units',numeric:true,render:x=>formatNumber(x.quantity)},
-    {label:'Average',numeric:true,render:x=>formatMoney(x.averagePrice)},
-    {label:'NAV',numeric:true,render:x=>formatMoney(x.lastPrice)},
-    {label:'Value',numeric:true,render:x=>formatMoney(x.value)},
-    {label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${formatMoney(x.pnl)}</span>`}
+    {label:'Units',numeric:true,render:x=>fn(x.quantity)},{label:'Average',numeric:true,render:x=>fm(x.averagePrice)},{label:'NAV',numeric:true,render:x=>fm(x.lastPrice)},
+    {label:'Value',numeric:true,render:x=>fm0(x.value)},{label:'P&L',numeric:true,render:x=>`<span class="${tone(x.pnl)}">${fm0(x.pnl)}</span>`}
   ],state.search?'No mutual funds match your search.':'No mutual-fund holdings found.');
 }
+function applyPortfolio(p){state.portfolio=p;renderPortfolio();if(p.errors.length)reportError('portfolio',p.errors.join(' · '));else clearError('portfolio')}
 
-function applyPortfolio(portfolio){
-  state.portfolio=portfolio;
-  renderPortfolio();
-  if(portfolio.errors.length)reportError('portfolio',portfolio.errors.join(' · '));
-  else clearError('portfolio');
-}
-
-async function control(action,button){
+async function post(url,body,button,done){
   button.disabled=true;
-  try{
-    await request(`/api/controls/${action}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason:'Stopped by operator; reconnect Upstox to resume'})});
-    showToast('New buys stopped');
-  }catch(error){showToast(error.message,true)}finally{button.disabled=false}
+  try{renderStatus(await request(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}));showToast(done)}
+  catch(error){showToast(error.message,true)}finally{button.disabled=false}
 }
+$('stopButton').addEventListener('click',e=>{
+  const reason=prompt('Emergency stop: new purchases will be blocked until you resume. Protective exits keep running.\n\nReason:','Stopped from dashboard');
+  if(reason===null)return;
+  post('/api/controls/emergency-stop',{reason},e.currentTarget,'Emergency stop active: no new purchases');
+});
+$('resumeButton').addEventListener('click',e=>post('/api/controls/resume',{},e.currentTarget,'Entries resumed'));
+$('exitButton').addEventListener('click',e=>{if(confirm('Sell the whole position at market now?'))post('/api/controls/exit-position',{},e.currentTarget,'Exit order sent')});
+$('logFilter').addEventListener('change',e=>{state.logFilter=e.target.value;renderLogs()});
 
-// Live stream: the server pushes status whenever the engine changes and the broker portfolio every 30 s.
-// EventSource reconnects by itself after a dropped connection.
-function setLive(live){
-  $('liveBadge').classList.toggle('live',live);
-  $('liveBadge').innerHTML=`<i></i>${live?'Live':'Reconnecting'}`;
-}
+function setLive(live){$('liveBadge').classList.toggle('live',live);$('liveBadge').innerHTML=`<i></i>${live?'Live':'Reconnecting'}`}
 function connectLive(){
   const events=new EventSource('/api/events');
   events.addEventListener('open',()=>{setLive(true);clearError('stream')});
   events.addEventListener('status',event=>{setLive(true);clearError('stream');renderStatus(JSON.parse(event.data))});
   events.addEventListener('portfolio',event=>applyPortfolio(JSON.parse(event.data)));
-  events.addEventListener('error',()=>{
-    setLive(false);
-    $('lastUpdated').textContent='Connection to the engine lost · reconnecting…';
-    reportError('stream','Live connection lost; reconnecting');
-  });
+  events.addEventListener('error',()=>{setLive(false);$('lastUpdated').textContent='Connection to the engine lost · reconnecting…';reportError('stream','Live connection lost; reconnecting')});
 }
-
 document.querySelectorAll('.view-tab').forEach(button=>button.addEventListener('click',()=>{
-  document.querySelectorAll('.view-tab').forEach(tab=>{const active=tab===button;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active))});
-  document.querySelectorAll('.view-panel').forEach(panel=>{const active=panel.id===`${button.dataset.view}View`;panel.hidden=!active;panel.classList.toggle('active',active)});
+  document.querySelectorAll('.view-tab').forEach(tab=>{const a=tab===button;tab.classList.toggle('active',a);tab.setAttribute('aria-selected',String(a))});
+  document.querySelectorAll('.view-panel').forEach(panel=>{const a=panel.id===`${button.dataset.view}View`;panel.hidden=!a;panel.classList.toggle('active',a)});
+  if(button.dataset.view==='backtest')loadBacktest();
 }));
-
 document.querySelectorAll('.subtab').forEach(button=>button.addEventListener('click',()=>{
-  document.querySelectorAll('.subtab').forEach(tab=>{const active=tab===button;tab.classList.toggle('active',active);tab.setAttribute('aria-selected',String(active))});
-  $('holdingsPanel').hidden=button.dataset.portfolioTab!=='holdings';
-  $('fundsPanel').hidden=button.dataset.portfolioTab!=='mutual-funds';
+  document.querySelectorAll('.subtab').forEach(tab=>{const a=tab===button;tab.classList.toggle('active',a);tab.setAttribute('aria-selected',String(a))});
+  $('holdingsPanel').hidden=button.dataset.portfolioTab!=='holdings';$('fundsPanel').hidden=button.dataset.portfolioTab!=='mutual-funds';
 }));
-
-document.querySelectorAll('[data-control]').forEach(button=>button.addEventListener('click',()=>control(button.dataset.control,button)));
-$('portfolioSearch').addEventListener('input',event=>{state.search=event.target.value.trim();renderPortfolio()});
-
+$('portfolioSearch').addEventListener('input',e=>{state.search=e.target.value.trim();renderPortfolio()});
 connectLive();

@@ -1,0 +1,229 @@
+import { loadConfig, ConfigError } from '../config';
+import { Candle, DailySignal } from '../domain';
+import { candles } from './test-helpers';
+import { previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './calendar';
+import { estimateCharges } from './charges';
+import { ema } from './indicators';
+import { cleanEtfBars, entryBlockers, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, trackingDeviation, updateLevels } from './strategy-core';
+
+const cfg = (env: Record<string, string> = {}) => loadConfig(env);
+
+describe('configuration', () => {
+  it('uses the specified defaults', () => {
+    const c = cfg();
+    expect(c).toMatchObject({ mode: 'PAPER', liveConfirmed: false, symbol: 'NIFTYBEES', emaFast: 20, emaSlow: 50, emaTrend: 200, maxHoldingDays: 30, reentryCooldownDays: 3, trailingEnabled: true });
+    expect(c.stopLossPct).toBeCloseTo(0.02);
+    expect(c.profitTargetPct).toBeCloseTo(0.04);
+    expect(c.trailingActivationPct).toBeCloseTo(0.02);
+    expect(c.trailingDistancePct).toBeCloseTo(0.015);
+    expect(c.maxAllocationPct).toBeCloseTo(0.25);
+    expect(c.maxRiskPerTradePct).toBeCloseTo(0.005);
+  });
+  it('reads every value from the environment', () => {
+    const c = cfg({ STOP_LOSS_PERCENT: '3', PROFIT_TARGET_PERCENT: '6', TRAILING_SL_ENABLED: 'false', TRAILING_SL_PERCENT: '1', TRAILING_ACTIVATION_PERCENT: '2.5', ETF_SYMBOL: 'juniorbees', TRADING_MODE: 'live', LIVE_TRADING_CONFIRMATION: 'I_UNDERSTAND_LIVE_ORDERS' });
+    expect(c).toMatchObject({ symbol: 'JUNIORBEES', trailingEnabled: false, mode: 'LIVE', liveConfirmed: true });
+    expect(c.stopLossPct).toBeCloseTo(0.03);
+    expect(c.trailingActivationPct).toBeCloseTo(0.025);
+  });
+  it('keeps live trading locked without the confirmation phrase', () => {
+    expect(cfg({ TRADING_MODE: 'LIVE' }).liveConfirmed).toBe(false);
+    expect(cfg({ TRADING_MODE: 'LIVE', LIVE_TRADING_CONFIRMATION: 'yes' }).liveConfirmed).toBe(false);
+  });
+  it('rejects invalid values instead of silently defaulting', () => {
+    expect(() => cfg({ STOP_LOSS_PERCENT: 'two' })).toThrow(ConfigError);
+    expect(() => cfg({ EMA_FAST: '60', EMA_SLOW: '50' })).toThrow(/EMA_FAST < EMA_SLOW/);
+    expect(() => cfg({ BUY_WINDOW_START: '11:00', BUY_WINDOW_END: '10:00' })).toThrow(/BUY_WINDOW/);
+    expect(() => cfg({ TRAILING_SL_ENABLED: 'maybe' })).toThrow(/true or false/);
+  });
+});
+
+describe('indicators and signals', () => {
+  it('computes an SMA-seeded EMA', () => {
+    const out = ema([1, 2, 3, 4, 5], 3);
+    expect(out.slice(0, 2).every(Number.isNaN)).toBe(true);
+    expect(out[2]).toBeCloseTo(2);
+    expect(out[3]).toBeCloseTo(3); // 2 + 0.5 * (4 - 2)
+    expect(out[4]).toBeCloseTo(4);
+  });
+
+  const small = cfg({ EMA_FAST: '2', EMA_SLOW: '4', EMA_TREND: '6', HISTORICAL_CANDLES: '50' });
+  const closes = [10, 10, 10, 10, 10, 10, 9, 8, 8, 9, 11, 12, 12, 11, 9, 8];
+
+  it('flags the EMA cross up with both trend filters, and the cross down', () => {
+    const etf = candles(closes), index = candles(closes.map(c => c * 100));
+    const series = signalSeries(etf, index, small);
+    const up = series.findIndex(s => s?.crossUp), down = series.findIndex((s, i) => i > up && s?.crossDown);
+    expect(up).toBeGreaterThan(0);
+    expect(series[up]).toMatchObject({ entrySignal: true, trendValid: true });
+    expect(down).toBeGreaterThan(up);
+  });
+
+  it('suppresses the buy signal when Nifty is below its EMA trend', () => {
+    const etf = candles(closes), index = candles(closes.map((_, i) => 1000 - i * 10));
+    const series = signalSeries(etf, index, small);
+    const up = series.find(s => s?.crossUp)!;
+    expect(up.entrySignal).toBe(false);
+  });
+
+  it('never looks ahead: each snapshot is identical when computed without later candles', () => {
+    const etf = candles(closes), index = candles(closes.map(c => c * 100));
+    const full = signalSeries(etf, index, small);
+    for (let n = 2; n <= etf.length; n++) {
+      const partial = signalSeries(etf.slice(0, n), index.slice(0, n), small);
+      expect(partial[n - 1]).toEqual(full[n - 1]);
+    }
+  });
+});
+
+describe('stop-loss, target and trailing stop', () => {
+  const c = cfg();
+  it('sets the initial stop 2% below and the target 4% above the actual fill', () => {
+    const l = openLevels(250, c);
+    expect(l.initialStop).toBeCloseTo(245);
+    expect(l.target).toBeCloseTo(260);
+    expect(l.effectiveStop).toBeCloseTo(245);
+    expect(l.trailingActive).toBe(false);
+  });
+
+  it('activates trailing at +2% and keeps the stop 1.5% below the highest price', () => {
+    let l = openLevels(100, c);
+    l = updateLevels(l, 101.9, 100, c).levels;
+    expect(l.trailingActive).toBe(false);
+    expect(l.effectiveStop).toBeCloseTo(98);
+    const u = updateLevels(l, 102, 100, c);
+    expect(u.activatedNow).toBe(true);
+    expect(u.levels.effectiveStop).toBeCloseTo(102 * 0.985);
+    l = updateLevels(u.levels, 103.5, 100, c).levels;
+    expect(l.highestPrice).toBe(103.5);
+    expect(l.effectiveStop).toBeCloseTo(103.5 * 0.985);
+  });
+
+  it('never lowers, widens or resets the stop when the price falls', () => {
+    let l = openLevels(100, c);
+    const stops: number[] = [];
+    for (const price of [101, 102.5, 103, 102, 101.6, 103.2, 102.9, 101.7]) {
+      l = updateLevels(l, price, 100, c).levels;
+      stops.push(l.effectiveStop);
+    }
+    for (let i = 1; i < stops.length; i++) expect(stops[i]).toBeGreaterThanOrEqual(stops[i - 1]);
+    expect(l.highestPrice).toBe(103.2);
+    expect(l.trailingActive).toBe(true);
+  });
+
+  it('names the exit: stop loss, trailing stop or profit target', () => {
+    const l = openLevels(100, c);
+    expect(priceExitReason(l, 98.01)).toBeUndefined();
+    expect(priceExitReason(l, 98)).toBe('STOP_LOSS');
+    expect(priceExitReason(l, 104)).toBe('PROFIT_TARGET');
+    const trailed = updateLevels(l, 103, 100, c).levels;
+    expect(priceExitReason(trailed, 101.4)).toBe('TRAILING_STOP');
+  });
+
+  it('does not trail when TRAILING_SL_ENABLED=false', () => {
+    const off = cfg({ TRAILING_SL_ENABLED: 'false' });
+    const l = updateLevels(openLevels(100, off), 103.9, 100, off).levels;
+    expect(l.trailingActive).toBe(false);
+    expect(l.effectiveStop).toBeCloseTo(98);
+  });
+});
+
+describe('position sizing', () => {
+  const c = cfg({ SLIPPAGE_PERCENT: '0' });
+  it('caps the position at 25% of equity and planned risk at 0.5% of equity', () => {
+    const s = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c });
+    expect(s.quantity * 100 + s.estimatedBuyCharges).toBeLessThanOrEqual(25000);
+    expect(s.plannedRisk).toBeLessThanOrEqual(500);
+    expect(s.quantity).toBe(249); // 250 units would exceed 25% once charges are added
+  });
+  it('lets risk bind when the stop is wide', () => {
+    const wide = cfg({ SLIPPAGE_PERCENT: '0', STOP_LOSS_PERCENT: '4' });
+    const s = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: wide });
+    expect(s.limitedBy).toBe('risk');
+    expect(s.quantity).toBe(125); // 0.5% of 1,00,000 / (100 x 4%)
+  });
+  it('never spends more than available cash (no leverage)', () => {
+    const s = sizeEntry({ price: 100, cash: 5000, equity: 100000, cfg: c });
+    expect(s.limitedBy).toBe('cash');
+    expect(s.estimatedCost).toBeLessThanOrEqual(5000 * 0.99);
+  });
+  it('returns zero units when nothing fits', () => {
+    expect(sizeEntry({ price: 300, cash: 200, equity: 200, cfg: c }).quantity).toBe(0);
+    expect(sizeEntry({ price: 0, cash: 1000, equity: 1000, cfg: c }).quantity).toBe(0);
+  });
+  it('can include round-trip costs in planned risk', () => {
+    const withCosts = cfg({ SLIPPAGE_PERCENT: '0', RISK_INCLUDES_COSTS: 'true' });
+    const a = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: c }), b = sizeEntry({ price: 100, cash: 100000, equity: 100000, cfg: withCosts });
+    expect(b.quantity).toBeLessThan(a.quantity);
+  });
+});
+
+describe('risk limits', () => {
+  const c = cfg();
+  it('blocks entries on daily loss, monthly drawdown and emergency stop', () => {
+    expect(riskGate({ equity: 100000, dayStartEquity: 100000, monthPeakEquity: 100000, emergencyStop: false, cfg: c }).allowed).toBe(true);
+    expect(riskGate({ equity: 98900, dayStartEquity: 100000, monthPeakEquity: 100000, emergencyStop: false, cfg: c }).reasons[0]).toMatch(/Daily loss/);
+    expect(riskGate({ equity: 96900, dayStartEquity: 97000, monthPeakEquity: 100000, emergencyStop: false, cfg: c }).reasons[0]).toMatch(/Monthly drawdown/);
+    expect(riskGate({ equity: 100000, dayStartEquity: 100000, monthPeakEquity: 100000, emergencyStop: true, emergencyReason: 'test', cfg: c }).reasons[0]).toMatch(/Emergency stop active: test/);
+    expect(riskGate({ equity: 100000, dayStartEquity: 100000, monthPeakEquity: 100000, emergencyStop: false, cfg: cfg({ EMERGENCY_STOP: 'true' }) }).allowed).toBe(false);
+  });
+});
+
+describe('entry rules', () => {
+  const c = cfg();
+  const signal: DailySignal = { date: '2026-12-14', close: 290, emaFast: 285, emaSlow: 284, emaTrend: 270, indexClose: 25900, indexEmaTrend: 25000, crossUp: true, crossDown: false, trendValid: true, entrySignal: true };
+  const ok = riskGate({ equity: 1, dayStartEquity: 1, monthPeakEquity: 1, emergencyStop: false, cfg: c });
+  const base = { signal, previousSession: '2026-12-14', hasOpenPosition: false, sessionsSinceExit: Number.MAX_SAFE_INTEGER, etfPrice: 291, indexPrice: 25950, risk: ok, cfg: c };
+
+  it('buys the session after a valid signal', () => { expect(entryBlockers(base)).toEqual([]); });
+  it('requires the signal to come from the previous session', () => { expect(entryBlockers({ ...base, previousSession: '2026-12-15' })[0]).toMatch(/expected 2026-12-15/); });
+  it('re-checks the trend at execution time', () => {
+    expect(entryBlockers({ ...base, etfPrice: 269 }).join()).toMatch(/price 269.00 is not above EMA200/);
+    expect(entryBlockers({ ...base, indexPrice: 24900 }).join()).toMatch(/Nifty 24900.00 is not above/);
+  });
+  it('allows one position at a time and uses each signal once', () => {
+    expect(entryBlockers({ ...base, hasOpenPosition: true }).join()).toMatch(/one position at a time/);
+    expect(entryBlockers({ ...base, lastEntrySignalDate: '2026-12-14' }).join()).toMatch(/already used/);
+  });
+  it('waits three trading days after an exit and needs a fresh signal', () => {
+    expect(entryBlockers({ ...base, lastExitDate: '2026-12-10', sessionsSinceExit: 2 }).join()).toMatch(/cooldown: 2\/3/);
+    expect(entryBlockers({ ...base, lastExitDate: '2026-12-09', sessionsSinceExit: 3 })).toEqual([]);
+    expect(entryBlockers({ ...base, lastExitDate: '2026-12-14', sessionsSinceExit: 3 }).join()).toMatch(/fresh signal is required/);
+  });
+  it('blocks on risk limits', () => {
+    const blocked = riskGate({ equity: 1, dayStartEquity: 1, monthPeakEquity: 1, emergencyStop: true, cfg: c });
+    expect(entryBlockers({ ...base, risk: blocked }).join()).toMatch(/Emergency stop/);
+  });
+});
+
+describe('calendar', () => {
+  it('skips weekends and holidays', () => {
+    expect(previousTradingDay('2026-12-14')).toBe('2026-12-11'); // Monday -> Friday
+    expect(previousTradingDay('2026-12-14', ['2026-12-11'])).toBe('2026-12-10');
+    expect(tradingDaysBetween('2026-12-10', '2026-12-16')).toBe(3); // 11, 14, 15
+    expect(tradingDaysBetween('2026-12-10', '2026-12-16', ['2026-12-14'])).toBe(2);
+    expect(tradingDaysInclusive('2026-12-10', '2026-12-11')).toBe(2);
+    expect(tradingDaysInclusive('2026-12-11', '2026-12-11')).toBe(1);
+  });
+});
+
+describe('charges and data quality', () => {
+  it('models delivery charges per order', () => {
+    const c = cfg().charges;
+    const buy = estimateCharges('BUY', 100, 100, c), sell = estimateCharges('SELL', 100, 100, c);
+    expect(buy.brokerage).toBe(20);
+    expect(buy.stamp).toBeCloseTo(1.5);
+    expect(sell.dp).toBe(20);
+    expect(sell.total).toBeGreaterThan(buy.total);
+    expect(estimateCharges('BUY', 100, 0, c).total).toBe(0);
+  });
+  it('detects prints that do not track Nifty and cleans them from history', () => {
+    expect(trackingDeviation(141.3, 122.9, 25100, 25000)).toBeGreaterThan(0.1);
+    expect(trackingDeviation(123.4, 122.9, 25100, 25000)).toBeLessThan(0.001);
+    const etf: Candle[] = [{ timestamp: '2026-01-05', open: 141.3, high: 141.3, low: 122, close: 123, volume: 1 }];
+    const index: Candle[] = [{ timestamp: '2026-01-05', open: 25000, high: 25100, low: 24900, close: 25000, volume: 0 }];
+    const { candles: cleaned, adjusted } = cleanEtfBars(etf, index, 0.02);
+    expect(adjusted).toBe(1);
+    expect(cleaned[0].open).toBeCloseTo(123);
+    expect(cleaned[0].high).toBeCloseTo(123.492, 2);
+  });
+});

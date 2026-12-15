@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#08110f">
-  <title>Momentum ETF · Upstox Algo</title>
+  <title>MA Trend · Upstox Algo</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -12,9 +12,9 @@
   <div class="ambient ambient-two"></div>
 
   <header class="topbar">
-    <a class="brand" href="/" aria-label="Momentum ETF dashboard home">
-      <span class="brand-mark">M</span>
-      <span><b>Momentum ETF</b><small>Upstox Algo</small></span>
+    <a class="brand" href="/" aria-label="MA trend dashboard home">
+      <span class="brand-mark">T</span>
+      <span><b>MA Trend</b><small>Conservative EMA trend-following · Upstox</small></span>
     </a>
     <div class="top-status">
       <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
@@ -26,26 +26,57 @@
   <main>
     <section class="command-card" aria-labelledby="gate">
       <div>
-        <span class="eyebrow">System command center</span>
+        <span class="eyebrow">Strategy status</span>
         <h1 id="gate">Loading system status…</h1>
         <p id="auth" class="supporting">Connecting to the local trading engine.</p>
         <p id="lastUpdated" class="timestamp">Waiting for live data</p>
       </div>
       <div class="actions">
         <a id="connect" class="button button-primary" href="/api/auth/login">Connect Upstox</a>
-        <button id="stopButton" class="button button-danger" type="button" data-control="pause">Stop entries</button>
+        <button id="exitButton" class="button" type="button" hidden>Exit position now</button>
+        <button id="resumeButton" class="button" type="button" hidden>Resume entries</button>
+        <button id="stopButton" class="button button-danger" type="button">Emergency stop</button>
       </div>
     </section>
 
     <section id="metrics" class="metrics" aria-label="Strategy metrics"></section>
 
     <nav class="view-tabs" aria-label="Dashboard sections">
-      <button class="view-tab active" type="button" data-view="portfolio" aria-selected="true">Portfolio</button>
-      <button class="view-tab" type="button" data-view="strategy" aria-selected="false">Strategy</button>
+      <button class="view-tab active" type="button" data-view="strategy" aria-selected="true">Strategy</button>
       <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
+      <button class="view-tab" type="button" data-view="backtest" aria-selected="false">Backtest</button>
+      <button class="view-tab" type="button" data-view="portfolio" aria-selected="false">Broker portfolio</button>
     </nav>
 
-    <section id="portfolioView" class="view-panel active">
+    <section id="strategyView" class="view-panel active">
+      <div class="two-column">
+        <div class="stack">
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Open position</span><h2 id="positionTitle">No position</h2></div><span id="trailingPill" class="pill">TRAILING OFF</span></div><div id="position"></div></article>
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Entry check</span><h2 id="entryTitle">Next purchase</h2></div></div><div id="entry"></div></article>
+        </div>
+        <div class="stack">
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Completed daily candle</span><h2 id="signalTitle">Signal</h2></div><span id="signalPill" class="pill">–</span></div><div id="signal"></div></article>
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Rules in force</span><h2>Configuration</h2></div></div><div id="rules" class="rules"></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="activityView" class="view-panel" hidden>
+      <div class="stack">
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Closed trades</span><h2>Trade history</h2></div></div><div id="trades" class="table-wrap"></div></article>
+        <div class="two-column">
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Execution history</span><h2>Order audit</h2></div></div><div id="orders" class="table-wrap"></div></article>
+          <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Engine events</span><h2>System log</h2></div>
+            <select id="logFilter" class="filter" aria-label="Filter log level"><option value="">All levels</option><option>TRADE</option><option>WARN</option><option>ERROR</option><option>INFO</option></select></div><div id="logs" class="logs"></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="backtestView" class="view-panel" hidden>
+      <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Historical simulation</span><h2>Latest backtest</h2></div></div><div id="backtest"><div class="empty-state">Loading…</div></div></article>
+    </section>
+
+    <section id="portfolioView" class="view-panel" hidden>
       <div id="portfolioSummary" class="summary-strip" aria-label="Broker portfolio summary"></div>
       <section class="panel">
         <div class="panel-heading">
@@ -60,23 +91,9 @@
         <div id="fundsPanel" class="table-wrap" hidden><div class="empty-state">Loading mutual funds…</div></div>
       </section>
     </section>
-
-    <section id="strategyView" class="view-panel" hidden>
-      <div class="two-column">
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Strategy holding</span><h2 id="holdingTitle">Momentum ETF</h2></div><span id="positionCount" class="count-badge">0</span></div><div id="positions" class="table-wrap"></div></article>
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">How it invests</span><h2>Strategy rules</h2></div></div><div id="rules" class="rules"></div></article>
-      </div>
-    </section>
-
-    <section id="activityView" class="view-panel" hidden>
-      <div class="two-column">
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Execution history</span><h2>Order audit</h2></div></div><div id="orders" class="table-wrap"></div></article>
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Engine events</span><h2>System log</h2></div></div><div id="logs" class="logs"></div></article>
-      </div>
-    </section>
   </main>
 
-  <footer><span>Momentum ETF accumulation</span><span>Real orders require the live confirmation safety lock.</span></footer>
+  <footer><span>Conservative EMA 20/50/200 trend-following · one position · long only, no leverage</span><span>Real orders require TRADING_MODE=LIVE and the live confirmation lock.</span></footer>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
 </body>

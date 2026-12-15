@@ -1,232 +1,149 @@
-# Upstox Momentum ETF Trader
+# Upstox MA Trend Trader
 
-NestJS app that accumulates an ETF tracking the NSE **Nifty200 Momentum 30**
-index through Upstox. It includes Upstox OAuth, paper/live order adapters,
-broker reconciliation, persistent state, and a live operator dashboard.
+NestJS app that trades a **conservative EMA trend-following strategy** on an NSE ETF
+(default **NIFTYBEES**) through Upstox. It has three modes: historical **backtest**, **paper**
+trading on live market data, and **live** trading (off by default). Positions, orders, stop
+levels and logs are persisted, so a restart resumes exactly where it stopped.
 
-> This is trading software, not a promise of returns. The index's published
-> track record is a backtest from 2005 plus live data since its 2020 launch;
-> past returns do not guarantee future ones, and momentum has deep drawdowns
-> (about −32% from September 2024 to April 2025).
+> This is trading software, not a promise of returns. Read the backtest section before using
+> real money: with small capital, fixed per-order charges outweigh this strategy's edge.
 
 ## Strategy
 
-The Nifty200 Momentum 30 index holds the 30 Nifty 200 stocks with the highest
-volatility-adjusted 6- and 12-month returns and rebalances every June and
-December. NSE Indices publishes its methodology and backtest. Buying an ETF that
-tracks it gets that exact portfolio for any amount of money, with the
-rebalancing done inside the fund.
+All parameters come from environment variables (see `.env.example`). Defaults:
 
-The engine:
+| Rule | Default |
+| --- | --- |
+| Buy signal (completed daily candle) | EMA 20 crosses above EMA 50, ETF close > EMA 200, Nifty 50 > its EMA 200 |
+| Execution | Next trading session, inside `BUY_WINDOW_START`–`BUY_WINDOW_END` (09:30–11:00 IST), only if EMA 20 > EMA 50 and the current ETF and Nifty prices are still above their EMA 200 |
+| Position size | Smallest of: ≤ 25% of strategy equity (incl. charges), planned risk ≤ 0.5% of equity, available cash after a 1% buffer. Cash only: no leverage, margin or shorting |
+| Initial stop | 2% below the **actual average fill price** |
+| Profit target | 4% above the fill price (nominal 1:2 before costs) |
+| Trailing stop | Activates when price reaches +2%; then 1.5% below the highest price since entry. The effective stop only moves up |
+| Other exits | EMA 20 crosses below EMA 50 (completed candle, acted on from 09:20 next session), or 30 sessions held |
+| Re-entry | A fresh signal dated after the exit, and 3 full trading days after the exit |
+| Positions | One at a time, long only |
+| Risk halts (block new buys only) | Daily loss ≥ 1% of day-start equity, monthly drawdown ≥ 3% from the month's peak, emergency stop |
 
-- Buys the ETF set in `ETF_SYMBOL` (default `MOM30IETF`) once per trading day,
-  between `ETF_BUY_WINDOW_START` and `ETF_BUY_WINDOW_END` IST (10:00–11:00),
-  with all idle strategy cash, keeping `ETF_CASH_BUFFER_PERCENT` back for
-  charges. Each day gets one attempt; a rejected order is not retried until the
-  next day.
-- Never sells. There is no stop-loss, target, drawdown halt or daily-loss halt.
-  The dashboard's Stop button pauses new buys; connecting Upstox again resumes
-  them.
-- Adds money when you raise `LIVE_CAPITAL_LIMIT` (or `PAPER_INITIAL_BALANCE`):
-  the difference becomes idle cash and is invested at the next buy window.
+Price exits (stop, trailing stop, target) are checked every `MONITOR_INTERVAL_SECONDS` (10 s)
+throughout market hours, independently of the buy window. Exits are never blocked by risk
+limits or the emergency stop.
 
-Keep the strategy's ETF separate from any units of the same ETF you hold
-yourself. Reconciliation only lowers the strategy's units if the broker holds
-fewer than the strategy has booked.
+Profits, losses and every charge flow into strategy cash, and the next position is sized from
+the updated equity (compounding).
 
-## Start the project on Windows
+## Quick start (paper)
 
-Requirements: Node.js 20 or newer and npm.
-
-Open PowerShell in the project directory and run:
-
-```powershell
-Copy-Item .env.example .env
+```bash
+cp .env.example .env     # set UPSTOX_API_KEY / UPSTOX_API_SECRET, AUTO_START=true
 npm install
 npm test
-npm run build
-npm run start:dev
+npm run backtest         # downloads history, prints metrics, saves data/reports/
+npm run start:dev        # dashboard: http://localhost:4300
 ```
 
-When the terminal prints `Momentum ETF dashboard: http://localhost:4300`, open:
+Open <http://localhost:4300/api/auth/login> to connect Upstox. The Upstox session expires every
+day at 03:30 IST, so reconnect each morning before 09:15. Without a session nothing is monitored.
 
-- Dashboard: <http://localhost:4300>
-- API status: <http://localhost:4300/api/status>
+With Docker:
 
-Keep the terminal open while using the application. Press `Ctrl+C` to stop it.
-For later starts, only run:
-
-```powershell
-npm run start:dev
-```
-
-### Port 4300 already in use
-
-Find the process using the port:
-
-```powershell
-netstat -ano | findstr :4300
-```
-
-Stop only the old project process, replacing `<PID>` with its process ID:
-
-```powershell
-Stop-Process -Id <PID>
-npm run start:dev
-```
-
-## Configure `.env`
-
-Start in paper mode. Edit `.env` and use values like these:
-
-```dotenv
-PORT=4300
-UPSTOX_API_KEY=your_api_key
-UPSTOX_API_SECRET=your_api_secret
-UPSTOX_REDIRECT_URI=http://localhost:4300/api/auth/callback
-
-PAPER_INITIAL_BALANCE=100000
-LIVE_CAPITAL_LIMIT=100000
-ETF_SYMBOL=MOM30IETF
-TRADING_MODE=PAPER
-
-LIVE_TRADING_CONFIRMATION=
-AUTO_START=false
-```
-
-The code reads `PAPER_INITIAL_BALANCE` and `LIVE_CAPITAL_LIMIT`.
-`TOTAL_CAPITAL` is not a supported setting.
-
-Portfolio data is persisted in `data/state.json`. Changing the initial balance
-after the first run does not overwrite existing state. Keep both `.env` and
-`data/state.json` private because they can contain credentials or access tokens.
-
-## Start with Docker
-
-Requirements: [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-installed and running with Linux containers. Verify it before continuing:
-
-```powershell
-docker --version
-docker compose version
-```
-
-Create and configure `.env` first. If the local npm server is already running,
-stop it with `Ctrl+C` so Docker can use port 4300. Then build and start the app:
-
-```powershell
+```bash
 docker compose up --build -d
-```
-
-Open <http://localhost:4300> after the container becomes healthy. Check status
-and follow logs with:
-
-```powershell
-docker compose ps
 docker compose logs -f trader
+docker compose exec trader npm run backtest
 ```
 
-Stop the container without deleting persisted portfolio state:
+## Modes
 
-```powershell
-docker compose down
-```
+| Mode | How | Orders |
+| --- | --- | --- |
+| Backtest | `npm run backtest -- [--from 2016-01-01] [--to 2026-12-12] [--capital 100000] [--refresh] [--etf-csv f --index-csv f]` | none |
+| Paper | `TRADING_MODE=PAPER` (default) | simulated at the live price ± `SLIPPAGE_PERCENT`, modelled charges |
+| Live | `TRADING_MODE=LIVE` **and** `LIVE_TRADING_CONFIRMATION=I_UNDERSTAND_LIVE_ORDERS` | real Upstox delivery market orders |
 
-After changing `.env`, recreate the container so it loads the new values:
+Paper and live keep separate books (cash, positions, orders) in `data/state.json`, so
+switching modes never mixes simulated and real trades. Capital: `PAPER_INITIAL_BALANCE` /
+`LIVE_CAPITAL_LIMIT`; raising either later adds the difference as cash.
 
-```powershell
-docker compose up -d --force-recreate
-```
+## Backtest
 
-After changing source code or dependencies, rebuild it:
+- Signals use only candles up to each day's close and are acted on at the next open:
+  no look-ahead (covered by tests that truncate future data).
+- Fills: entries at next open + slippage; stops and targets on an intraday path (open → low →
+  high → close on up days, open → high → low → close on down days); overnight gaps through a
+  level fill at the open; every order pays modelled Indian delivery charges (brokerage, STT,
+  exchange, SEBI, stamp duty, DP, GST) and slippage.
+- Historical NIFTYBEES bars contain freak opening-auction prints (opens 10–20% off on quiet
+  days). Opens/highs/lows further than `MAX_TRACKING_DEVIATION_PERCENT` from the Nifty-implied
+  price are replaced by it; the count is reported. Live trading applies the same check to ticks.
+- Reports: net profit, CAGR, max drawdown, Sharpe, win rate, profit factor, expectancy,
+  consecutive losses, exposure, charges, exit reasons, and the ETF's buy-and-hold for comparison.
+  Saved as JSON + trades CSV under `data/reports/` and shown on the dashboard's Backtest tab.
 
-```powershell
-docker compose up --build -d
-```
+### Results with the default parameters (NIFTYBEES, 2005-01 → 2026-12)
 
-The Compose service:
+| Capital | Net | CAGR | Max DD | Trades | Win rate | Profit factor | Charges |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ₹1,00,000 | −2.0% | −0.09% | 4.5% | 31 | 55% | 0.75 | ₹2,373 |
+| ₹10,000 | −21.8% | −1.11% | 22.2% | 31 | 10% | 0.02 | ₹2,210 |
 
-- Loads runtime settings and secrets from `.env`.
-- Publishes the configured `PORT` (4300 by default).
-- Mounts `./data` at `/app/data`, preserving portfolio state across restarts.
-- Includes an HTTP health check for `/api/status`.
+The rules are very selective (about 1.4 trades a year, ~3% time in market). At ₹10,000 each
+position is about ₹2,500, so the fixed ₹20 brokerage per order plus the DP charge on each sell
+costs about 2.8% per round trip, more than half the 4% target. Over the same period, holding
+NIFTYBEES returned 12.7% CAGR with a 60% max drawdown.
 
-Do not copy `.env` into the image or commit it to Git. The included
-`.dockerignore` excludes credentials and persisted state from the build context.
+## Reliability
 
-## Connect Upstox
+- **Restarts**: state is written atomically after every change. The open position keeps its
+  entry, initial stop, target, highest price, trailing flag and effective stop.
+- **Duplicate orders**: unique order tags (`MAT-B-YYMMDD-n`); the order is saved before it is
+  sent; the broker order book is checked for the tag before sending and after any send error;
+  a signal is marked used before its order goes out; a single-scheduler lock file.
+- **Partial fills**: the unfilled rest is cancelled after `ORDER_FILL_TIMEOUT_SECONDS`; the
+  filled part is booked and protected; a partly filled exit is retried. Late fills are booked by
+  reconciliation exactly once (`bookedQuantity`).
+- **Rejections / insufficient funds**: recorded with the broker's message; entries are sized on
+  the lower of strategy cash and broker cash; a rejected buy is not retried for that signal;
+  exits are retried up to `MAX_EXIT_ATTEMPTS_PER_DAY`, then an ERROR asks for manual action.
+- **API failures**: GETs retry with backoff, every request has a timeout, and order placement
+  is never blindly retried.
+- **Stale or bad data**: the daily signal must come from the previous trading session; quotes
+  older than `MAX_QUOTE_AGE_SECONDS` block buys; ETF prints that disagree with Nifty are ignored
+  until confirmed.
+- **Holidays**: the NSE holiday calendar is loaded from Upstox daily (weekends always skipped).
+- **Reconciliation** (live): at start-up, before the open, while orders are working and after
+  the close. It adopts orders sent before a crash and checks broker holdings against the book.
 
-1. Create an app in the Upstox developer console.
-2. Register `http://localhost:4300/api/auth/callback` as the redirect URI.
-3. Add the API key and secret to `.env`.
-4. Restart the project.
-5. Open <http://localhost:4300/api/auth/login>.
-6. Approve access on Upstox. Upstox returns to the callback automatically.
+## Logs
 
-Do not open `/api/auth/callback` manually. It requires temporary `code` and
-`state` parameters supplied by Upstox and returns an error without them.
+Every decision is logged with a level and category: `startup`, `signal`, `entry`, `order`,
+`trailing`, `exit`, `risk`, `reconcile`, `market-data`, `heartbeat` (every 15 min), `summary`
+(daily). `TRADE` lines mark buys, sells, trailing activation and signals.
 
-Upstox access tokens generally require daily authentication. Restart the app
-after changing credentials or environment settings.
+- stdout: `docker compose logs -f trader`
+- files: `data/logs/YYYY-MM-DD.jsonl` (one JSON object per line, UTC date)
+- API: `GET /api/logs?level=TRADE&category=exit&date=2026-12-15&limit=200`
+- dashboard: Activity tab, filterable by level
 
-## Trading modes and safety lock
+`LOG_LEVEL=DEBUG` adds more detail.
 
-Paper mode simulates local orders and sends no broker orders:
+## Operator API
 
-```dotenv
-TRADING_MODE=PAPER
-LIVE_TRADING_CONFIRMATION=
-```
+- `GET /api/status`: mode, signal, position and levels, entry blockers, risk, orders, logs
+- `GET /api/events`: live dashboard stream (server-sent events)
+- `GET /api/backtest/latest`: latest backtest report
+- `POST /api/controls/emergency-stop` `{ "reason": "...", "flatten": false }`: block new buys
+  (`flatten: true` also sells the position now). Also settable with `EMERGENCY_STOP=true`
+- `POST /api/controls/resume`: clear the emergency stop (reconnecting Upstox does not)
+- `POST /api/controls/exit-position`: sell the whole position at market now
+- `GET /api/auth/login`, `GET /api/auth/callback`: Upstox OAuth
+- `GET /api/broker/reconcile`, `GET /api/broker/portfolio`
 
-Live orders require both settings below:
+## Known limits
 
-```dotenv
-TRADING_MODE=LIVE
-LIVE_TRADING_CONFIRMATION=I_UNDERSTAND_LIVE_ORDERS
-```
-
-Do not enable live confirmation until paper results, instrument keys, holdings
-reconciliation, charges, holidays, and failure recovery have
-been validated.
-
-## Useful commands
-
-```powershell
-npm test           # Run unit tests
-npm run build      # Compile the production build
-npm run start:dev  # Development server with file watching
-npm run start:prod # Run an existing build from dist/
-```
-
-## Operator APIs
-
-- `GET /api/status` — dashboard state and buy gate
-- `GET /api/events` — live dashboard stream (server-sent events): `status` on
-  every engine change, `portfolio` every 30 seconds
-- `GET /api/auth/login` — start Upstox OAuth
-- `GET /api/auth/callback` — OAuth callback used by Upstox
-- `GET /api/broker/reconcile` — read holdings, orders, and funds
-- `POST /api/controls/pause` — stop new buys (connecting Upstox again resumes them)
-
-## Automated workflow
-
-With `AUTO_START=true`, the scheduler finds the ETF's instrument key in the
-official Upstox NSE instrument master and loads NSE holidays before the
-session. It reconciles broker orders and holdings at the open, inside the buy
-window and after the close, and books any fill that arrived after an order was
-recorded. During market hours it polls the ETF's last price every 15 seconds to
-value the holding.
-
-## Dashboard
-
-The dashboard keeps a live connection to `/api/events` and updates as soon as
-the engine changes; there is no refresh button. The badge in the top bar shows
-**Live**, or **Reconnecting** while the browser re-establishes a dropped
-connection.
-
-## Remaining operational requirements
-
-Before unattended live use, check that the chosen ETF has enough daily traded
-volume, and that its market price stays close to its published iNAV during the
-buy window. Protect the operator APIs, encrypt secrets, and run only one
-scheduler instance.
+- Stops are enforced by this app, not by a resting broker order. If the app is down or Upstox is
+  disconnected during market hours, the position is unprotected. Keep it running and reconnect
+  daily.
+- The backtest fills entries at the open rather than inside the buy window, and assumes an
+  intraday path from daily OHLC.
+- Protect the operator API (it has no authentication) and keep `.env` and `data/` private.
