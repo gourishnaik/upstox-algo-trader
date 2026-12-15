@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { DailySignal } from './domain';
+import { BrokerStopService } from './broker-stop.service';
 import { BrokerError } from './upstox.service';
 import { ExecutionService } from './execution.service';
 import { RiskService } from './risk.service';
@@ -30,8 +31,9 @@ function build(store = new StoreService(), upstox: any = {}) {
     quote: jest.fn(async () => ({ etf: { price: prices.etf, fetchedAt: '' }, index: { price: prices.index, fetchedAt: '' }, ageSeconds: 1, stale: false, deviation: 0, suspect: false })),
   };
   const risk = new RiskService(store), execution = new ExecutionService(store, upstox);
-  const strategy = new StrategyService(store, upstox, marketData, risk, execution);
-  return { store, strategy, risk, execution, prices, marketData };
+  const brokerStop = new BrokerStopService(store, upstox);
+  const strategy = new StrategyService(store, upstox, marketData, risk, execution, brokerStop);
+  return { store, strategy, risk, execution, prices, marketData, brokerStop };
 }
 
 describe('paper trading engine', () => {
@@ -174,6 +176,126 @@ describe('paper trading engine', () => {
     marketData.quote.mockResolvedValueOnce({ etf: { price: 250, fetchedAt: '' }, index: { price: 25950, fetchedAt: '' }, ageSeconds: 1, stale: false, deviation: 0.14, suspect: true });
     await strategy.onTick(at('10:05'));
     expect(strategy.position()).toBeDefined();
+  });
+});
+
+describe('safety controls (paper)', () => {
+  it('sells when equity reaches the daily loss limit if EXIT_ON_DAILY_LOSS_LIMIT is on', async () => {
+    Object.assign(process.env, { STOP_LOSS_PERCENT: '20', MAX_RISK_PER_TRADE_PERCENT: '10', EXIT_ON_DAILY_LOSS_LIMIT: 'true', MAX_DAILY_LOSS_PERCENT: '2' });
+    const { store, strategy, prices } = build();
+    await strategy.onTick(at('10:00'));
+    const p = strategy.position()!;
+    const level = (100000 * 0.98 - store.book().portfolio.cash) / p.quantity;
+    prices.etf = level + 0.5;
+    await strategy.onTick(at('10:05'));
+    expect(strategy.position()).toBeDefined();
+    prices.etf = level - 0.5;
+    await strategy.onTick(at('10:10'));
+    expect(strategy.position()).toBeUndefined();
+    expect(store.book().positions[0].exitReason).toBe('DAILY_LOSS_LIMIT');
+  });
+
+  it('raises an alert when no usable price arrives while holding, and clears it on recovery', async () => {
+    const { store, strategy, marketData } = build();
+    await strategy.onTick(at('10:00'));
+    marketData.quote.mockRejectedValue(new Error('ECONNRESET'));
+    await strategy.onTick(at('10:00'));
+    expect(strategy.health().alert).toBe(false);
+    await strategy.onTick(at('10:02'));
+    expect(strategy.health().alert).toBe(true);
+    expect(store.get().logs.some(l => l.level === 'ERROR' && l.category === 'monitoring' && /No usable NIFTYBEES price/.test(l.message) && /Paper mode/.test(l.message))).toBe(true);
+    marketData.quote.mockResolvedValue({ etf: { price: 291, fetchedAt: '' }, index: { price: 25950, fetchedAt: '' }, ageSeconds: 1, stale: false, deviation: 0, suspect: false });
+    await strategy.onTick(at('10:03'));
+    expect(strategy.health().alert).toBe(false);
+  });
+
+  it('emergency exit sells without a fresh quote', async () => {
+    const { store, strategy, marketData } = build();
+    await strategy.onTick(at('10:00'));
+    marketData.quote.mockRejectedValue(new Error('feed down'));
+    await expect(strategy.manualExit('EMERGENCY_EXIT')).resolves.toEqual({ status: 'closed' });
+    expect(store.book().positions[0]).toMatchObject({ status: 'CLOSED', exitReason: 'EMERGENCY_EXIT' });
+  });
+});
+
+describe('broker-side stop (live)', () => {
+  const liveEnv = () => Object.assign(process.env, { TRADING_MODE: 'LIVE', LIVE_CAPITAL_LIMIT: '100000', LIVE_TRADING_CONFIRMATION: 'I_UNDERSTAND_LIVE_ORDERS', ORDER_FILL_TIMEOUT_SECONDS: '2' });
+  const broker = (over: any = {}) => ({
+    orders: jest.fn(async () => []), placeMarketOrder: jest.fn(async () => 'B1'), cancelOrder: jest.fn(async () => ({})),
+    orderDetails: jest.fn(async () => ({ status: 'complete', filled_quantity: 10, average_price: 291.2 })),
+    brokerage: jest.fn(async () => 23.6), brokerCash: jest.fn(async () => 1e6),
+    placeGttStop: jest.fn(async () => 'GTT-1'), modifyGttStop: jest.fn(async (x: any) => x.gttId), cancelGtt: jest.fn(async () => ({})), gttDetails: jest.fn(async () => undefined),
+    ...over,
+  });
+
+  it('places a GTT below the engine stop after the fill, raises it as the stop trails, and cancels it before selling', async () => {
+    liveEnv();
+    const b = broker();
+    const { store, strategy, prices } = build(new StoreService(), b);
+    await strategy.onTick(at('10:00'));
+    const p = strategy.position()!;
+    expect(p.entryPrice).toBeCloseTo(291.2);
+    expect(b.placeGttStop).toHaveBeenCalledWith({ instrumentKey: KEY, quantity: 10, triggerPrice: 283.9 }); // 291.2 x 0.98 x 0.995 -> 283.94, down to 0.05
+    expect(strategy.position()!.brokerStop).toMatchObject({ gttId: 'GTT-1', status: 'ACTIVE', triggerPrice: 283.9 });
+
+    prices.etf = 291.5; // stop unchanged: no broker call
+    await strategy.onTick(at('10:05'));
+    expect(b.modifyGttStop).not.toHaveBeenCalled();
+    prices.etf = 299; // trailing: stop 294.515 -> broker 293.00
+    await strategy.onTick(at('10:10'));
+    expect(b.modifyGttStop).toHaveBeenCalledWith({ gttId: 'GTT-1', quantity: 10, triggerPrice: 293 });
+
+    prices.etf = 294; // engine trailing stop hit: cancel GTT, then sell
+    await strategy.onTick(at('10:15'));
+    expect(b.cancelGtt).toHaveBeenCalledWith('GTT-1');
+    expect(b.placeMarketOrder).toHaveBeenCalledTimes(2);
+    expect(store.book().positions[0]).toMatchObject({ status: 'CLOSED', exitReason: 'TRAILING_STOP', brokerStop: { status: 'CANCELLED' } });
+  });
+
+  it('books the broker stop sell instead of selling again when the GTT already fired', async () => {
+    liveEnv();
+    const b = broker();
+    const { store, strategy, prices } = build(new StoreService(), b);
+    await strategy.onTick(at('10:00'));
+    b.cancelGtt.mockRejectedValue(new Error('GTT already triggered'));
+    b.gttDetails.mockResolvedValue({ rules: [{ status: 'TRIGGERED', order_id: 'G1' }] });
+    b.orders.mockResolvedValue([{ order_id: 'G1', instrument_token: KEY, transaction_type: 'SELL', quantity: 10, filled_quantity: 10, status: 'complete', average_price: 283.8, tag: null }]);
+    b.orderDetails.mockImplementation(async (id: string) => (id === 'G1' ? { status: 'complete', filled_quantity: 10, average_price: 283.8 } : { status: 'complete', filled_quantity: 10, average_price: 291.2 }));
+    const cashBefore = store.book().portfolio.cash;
+    prices.etf = 284;
+    await strategy.onTick(at('11:00'));
+    expect(b.placeMarketOrder).toHaveBeenCalledTimes(1); // only the buy
+    const closed = store.book().positions[0];
+    expect(closed).toMatchObject({ status: 'CLOSED', exitReason: 'BROKER_STOP', brokerStop: { status: 'TRIGGERED' } });
+    expect(store.book().portfolio.cash).toBeCloseTo(cashBefore + 10 * 283.8 - 23.6, 6);
+  });
+
+  it('restores the broker stop when the engine\'s own sells keep failing', async () => {
+    liveEnv(); process.env.MAX_EXIT_ATTEMPTS_PER_DAY = '1';
+    const b = broker({ placeGttStop: jest.fn().mockResolvedValueOnce('GTT-1').mockResolvedValue('GTT-3') });
+    const { strategy, prices } = build(new StoreService(), b);
+    await strategy.onTick(at('10:00'));
+    b.placeMarketOrder.mockRejectedValue(new BrokerError('RMS: order rejected', 400));
+    prices.etf = 284;
+    await strategy.onTick(at('10:05')); // cancels GTT-1, own sell rejected
+    expect(b.cancelGtt).toHaveBeenCalledWith('GTT-1');
+    expect(strategy.position()!.brokerStop!.status).toBe('CANCELLED');
+    await strategy.onTick(at('10:06')); // attempt cap reached: the broker stop comes back
+    expect(strategy.position()!.brokerStop).toMatchObject({ gttId: 'GTT-3', status: 'ACTIVE' });
+  });
+
+  it('keeps trading on the engine stop when the GTT cannot be placed, and retries after a minute', async () => {
+    liveEnv();
+    const b = broker({ placeGttStop: jest.fn().mockRejectedValueOnce(new Error('UDAPI1154 static IP not whitelisted')).mockResolvedValue('GTT-2') });
+    const { store, strategy } = build(new StoreService(), b);
+    await strategy.onTick(at('10:00'));
+    expect(strategy.position()).toMatchObject({ quantity: 10, brokerStop: { status: 'FAILED', lastError: 'UDAPI1154 static IP not whitelisted' } });
+    expect(store.get().logs.some(l => l.level === 'ERROR' && l.category === 'broker-stop')).toBe(true);
+    await strategy.onTick(at('10:00'));
+    expect(b.placeGttStop).toHaveBeenCalledTimes(1);
+    await strategy.onTick(at('10:02'));
+    expect(b.placeGttStop).toHaveBeenCalledTimes(2);
+    expect(strategy.position()!.brokerStop).toMatchObject({ gttId: 'GTT-2', status: 'ACTIVE' });
   });
 });
 

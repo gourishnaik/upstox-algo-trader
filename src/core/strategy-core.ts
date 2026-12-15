@@ -179,6 +179,29 @@ export function riskGate({ equity, dayStartEquity, monthPeakEquity, emergencySto
   return { allowed: reasons.length === 0, reasons, dailyLossPct, monthlyDrawdownPct };
 }
 
+export interface LossLimitInput { cash: number; quantity: number; dayStartEquity: number; monthPeakEquity: number; cfg: StrategyConfig; }
+export interface LossLimitStop { price: number; reason: 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT'; }
+
+/**
+ * Price of the held ETF at which equity (cash + quantity x price) reaches a loss limit that is
+ * configured to close the position (EXIT_ON_DAILY_LOSS_LIMIT / EXIT_ON_MONTHLY_DRAWDOWN_LIMIT).
+ * The higher of the two applies. Undefined when neither limit exits or nothing is held.
+ */
+export function lossLimitStop({ cash, quantity, dayStartEquity, monthPeakEquity, cfg }: LossLimitInput): LossLimitStop | undefined {
+  if (!(quantity > 0)) return undefined;
+  const levels: LossLimitStop[] = [];
+  if (cfg.exitOnDailyLossLimit && dayStartEquity > 0) levels.push({ price: (dayStartEquity * (1 - cfg.maxDailyLossPct) - cash) / quantity, reason: 'DAILY_LOSS_LIMIT' });
+  if (cfg.exitOnMonthlyDrawdownLimit && monthPeakEquity > 0) levels.push({ price: (monthPeakEquity * (1 - cfg.maxMonthlyDrawdownPct) - cash) / quantity, reason: 'MONTHLY_DRAWDOWN_LIMIT' });
+  const best = levels.filter(l => l.price > 0).sort((a, b) => b.price - a.price)[0];
+  return best;
+}
+
+/** Trigger price of the broker-side backstop stop: below the engine stop by the buffer, rounded down to the tick. */
+export function brokerStopTrigger(effectiveStop: number, cfg: StrategyConfig) {
+  const raw = effectiveStop * (1 - cfg.brokerStopBufferPct);
+  return +(Math.floor(raw / cfg.brokerStopTick + 1e-9) * cfg.brokerStopTick).toFixed(2);
+}
+
 export interface EntryInput {
   /** Signal of the last completed session. */
   signal: DailySignal | undefined;

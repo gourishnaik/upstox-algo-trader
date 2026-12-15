@@ -4,7 +4,7 @@ import { candles } from './test-helpers';
 import { previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './calendar';
 import { estimateCharges } from './charges';
 import { ema } from './indicators';
-import { cleanEtfBars, entryBlockers, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, trackingDeviation, updateLevels } from './strategy-core';
+import { brokerStopTrigger, cleanEtfBars, entryBlockers, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, trackingDeviation, updateLevels } from './strategy-core';
 
 const cfg = (env: Record<string, string> = {}) => loadConfig(env);
 
@@ -243,5 +243,27 @@ describe('charges and data quality', () => {
     expect(adjusted).toBe(1);
     expect(cleaned[0].open).toBeCloseTo(123);
     expect(cleaned[0].high).toBeCloseTo(123.492, 2);
+  });
+});
+
+describe('loss-limit stop and broker stop levels', () => {
+  const base = { cash: 50000, quantity: 200, dayStartEquity: 100000, monthPeakEquity: 104000 };
+  it('is off unless a limit is configured to sell', () => {
+    expect(lossLimitStop({ ...base, cfg: cfg() })).toBeUndefined();
+  });
+  it('gives the ETF price at which equity reaches each limit, and the higher one wins', () => {
+    const daily = lossLimitStop({ ...base, cfg: cfg({ EXIT_ON_DAILY_LOSS_LIMIT: 'true', MAX_DAILY_LOSS_PERCENT: '2' }) })!;
+    expect(daily.reason).toBe('DAILY_LOSS_LIMIT');
+    expect(daily.price).toBeCloseTo((98000 - 50000) / 200); // 240
+    const monthly = lossLimitStop({ ...base, cfg: cfg({ EXIT_ON_MONTHLY_DRAWDOWN_LIMIT: 'true', MAX_MONTHLY_DRAWDOWN_PERCENT: '5' }) })!;
+    expect(monthly.price).toBeCloseTo((98800 - 50000) / 200); // 244
+    const both = lossLimitStop({ ...base, cfg: cfg({ EXIT_ON_DAILY_LOSS_LIMIT: 'true', MAX_DAILY_LOSS_PERCENT: '2', EXIT_ON_MONTHLY_DRAWDOWN_LIMIT: 'true', MAX_MONTHLY_DRAWDOWN_PERCENT: '5' }) })!;
+    expect(both).toMatchObject({ reason: 'MONTHLY_DRAWDOWN_LIMIT' });
+    expect(lossLimitStop({ ...base, quantity: 0, cfg: cfg({ EXIT_ON_DAILY_LOSS_LIMIT: 'true' }) })).toBeUndefined();
+  });
+  it('puts the broker stop below the engine stop, rounded down to the tick', () => {
+    expect(brokerStopTrigger(285.18, cfg())).toBe(283.75); // 285.18 x 0.995 = 283.75
+    expect(brokerStopTrigger(285.18, cfg({ BROKER_STOP_BUFFER_PERCENT: '1', BROKER_STOP_TICK: '0.01' }))).toBe(282.32);
+    expect(brokerStopTrigger(100, cfg({ BROKER_STOP_BUFFER_PERCENT: '0' }))).toBe(100);
   });
 });

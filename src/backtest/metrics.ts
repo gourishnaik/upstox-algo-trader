@@ -1,6 +1,6 @@
 import { Candle } from '../domain';
 
-export interface MetricTrade { netPnl: number; charges: number; sessionsHeld: number; exitReason: string; returnPct: number; }
+export interface MetricTrade { netPnl: number; charges: number; sessionsHeld: number; exitReason: string; returnPct: number; equityAtEntry?: number; exitPrice?: number; gapExit?: boolean; stopLevelAtExit?: number; }
 export interface MetricPoint { date: string; equity: number; inPosition: boolean; }
 
 export interface Metrics {
@@ -34,6 +34,14 @@ export interface Metrics {
   exposurePct: number;
   totalCharges: number;
   exitReasons: Record<string, number>;
+  /** Largest loss of a single trade, as % of equity when it was opened. */
+  worstTradePctOfEquity: number;
+  /** Largest one-day fall in equity, %. */
+  worstDayPct: number;
+  /** Stop-type exits that filled at a gap open below the stop. */
+  gapStopExits: number;
+  /** Worst fill below the stop on a gap, as % of the stop price. */
+  worstGapBeyondStopPct: number;
   benchmark: { buyAndHoldReturnPct: number; buyAndHoldCagrPct: number; buyAndHoldMaxDrawdownPct: number };
 }
 
@@ -76,6 +84,10 @@ export function computeMetrics(initialCapital: number, equity: MetricPoint[], tr
   const exitReasons: Record<string, number> = {};
   for (const t of trades) exitReasons[t.exitReason] = (exitReasons[t.exitReason] || 0) + 1;
 
+  const gapStops = trades.filter(t => t.gapExit && t.stopLevelAtExit !== undefined && t.exitPrice !== undefined);
+  const worstTradePctOfEquity = Math.min(0, ...trades.filter(t => t.equityAtEntry).map(t => (t.netPnl / t.equityAtEntry!) * 100));
+  const worstGapBeyondStopPct = Math.max(0, ...gapStops.map(t => ((t.stopLevelAtExit! - t.exitPrice!) / t.stopLevelAtExit!) * 100));
+
   const dd = maxDrawdown(equity.map(p => ({ date: p.date, value: p.equity })));
   const first = benchmark[0], last = benchmark[benchmark.length - 1];
   const bhDd = maxDrawdown(benchmark.map(c => ({ date: c.timestamp.slice(0, 10), value: c.close })));
@@ -98,6 +110,7 @@ export function computeMetrics(initialCapital: number, equity: MetricPoint[], tr
     exposurePct: equity.length ? (equity.filter(p => p.inPosition).length / equity.length) * 100 : 0,
     totalCharges: trades.reduce((a, t) => a + t.charges, 0),
     exitReasons,
+    worstTradePctOfEquity, worstDayPct: Math.min(0, ...returns) * 100, gapStopExits: gapStops.length, worstGapBeyondStopPct,
     benchmark: {
       buyAndHoldReturnPct: first && last ? (last.close / first.close - 1) * 100 : 0,
       buyAndHoldCagrPct: first && last ? cagr(first.close, last.close, years) : 0,

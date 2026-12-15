@@ -127,3 +127,6 @@ footer{display:flex;justify-content:space-between;gap:20px;padding:20px 0 34px;b
 .log small.cat{color:var(--muted);font-size:10px;margin-right:6px;text-transform:uppercase;letter-spacing:.06em}
 .filter{border:1px solid var(--line);background:#091612;color:var(--text);padding:8px 10px;border-radius:9px}
 .stack{display:grid;gap:14px}
+
+.outage{margin:0 0 16px;padding:12px 16px;border:1px solid rgba(251,129,129,.45);border-radius:12px;background:rgba(251,129,129,.1);color:var(--text);font-size:14px;line-height:1.5}
+.outage strong{color:var(--red)}

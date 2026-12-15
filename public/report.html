@@ -112,19 +112,27 @@ ul{margin:0;padding-left:20px}li{margin:4px 0;max-width:75ch}
   <div class="scroll"><table class="rules" id="rules"></table></div>
 </div></section>
 
-<section class="band soft"><div class="wrap">
+<section class="band soft" id="variantsBand" hidden><div class="wrap">
+  <h2>Safer settings, tested the same way</h2>
+  <p id="variantsText">Each row changes one setting from the configured rules. Worst day is the largest one-day fall in equity; the gap column is the worst fill below a stop when the price opened through it.</p>
+  <div class="scroll"><table class="stack" id="variants"></table></div>
+</div></section>
+
+<section class="band"><div class="wrap">
   <h2 id="tradesTitle">Every trade</h2>
   <p id="tradesText"></p>
   <div class="scroll"><table class="stack" id="trades"></table></div>
 </div></section>
 
-<section class="band"><div class="wrap">
+<section class="band soft"><div class="wrap">
   <h2>What this test does and doesn't show</h2>
   <ul id="caveats">
     <li>Signals use only completed daily candles; every order fills at the next session's open or on an assumed intraday path, with slippage and Indian delivery charges (brokerage, STT, exchange, SEBI, stamp duty, DP, GST).</li>
     <li>Historical NIFTYBEES bars include freak opening-auction prints. Opens, highs and lows far from the Nifty-implied price were replaced; closes were kept.</li>
     <li>The rules were picked from a sweep of 576 combinations, ranked on 2005–2015 only. Nearby settings (stop 3–8%, trailing 10–12%) all made 8–12% a year out of sample, so the result is not one lucky setting.</li>
     <li>Buy-and-hold made more money over the whole period. This strategy trades some return for much shallower falls.</li>
+    <li>A stop cannot cap a loss when the price opens below it: the sell fills at the open. That happened a couple of times in this history; the safer-settings table shows how far below the stop it filled. In live mode a broker-side (GTT) stop covers outages of this app, not gaps.</li>
+    <li>The loss-limit exits (5% daily, 10% monthly) were chosen on 2005–2015 like the other rules; they did not change the 2016–2026 result.</li>
     <li>A backtest is not a forecast. About 55 trades over 22 years is a small sample, and markets after 2026 may not trend the same way.</li>
   </ul>
 </div></section>
@@ -247,7 +255,7 @@ function rules(){
     ['Trend exit',`EMA ${s.emaFast} crosses below EMA ${s.emaSlow}`,`EMA ${o.emaFast} crosses below EMA ${o.emaSlow}`],
     ['Max holding',`${s.maxHoldingDays} sessions`,`${o.maxHoldingDays} sessions`],
     ['Position size',`Up to ${p(s.maxAllocationPct)} of equity, risk ≤ ${p(s.maxRiskPerTradePct)}`,`Up to ${p(o.maxAllocationPct)} of equity, risk ≤ ${p(o.maxRiskPerTradePct)}`],
-    ['Risk halts',`Daily loss ${p(s.maxDailyLossPct)}, monthly drawdown ${p(s.maxMonthlyDrawdownPct)}`,`Daily loss ${p(o.maxDailyLossPct)}, monthly drawdown ${p(o.maxMonthlyDrawdownPct)}`],
+    ['Loss limits',`Daily loss ${p(s.maxDailyLossPct)}${s.exitOnDailyLossLimit?' (sells)':''}, monthly drawdown ${p(s.maxMonthlyDrawdownPct)}${s.exitOnMonthlyDrawdownLimit?' (sells)':''}`,`Daily loss ${p(o.maxDailyLossPct)}, monthly drawdown ${p(o.maxMonthlyDrawdownPct)} (block buys only)`],
     ['Re-entry wait',`${s.reentryCooldownDays} trading days`,`${o.reentryCooldownDays} trading days`],
   ];
   $('rules').innerHTML=`<thead><tr><th>Rule</th><th>Trend strategy</th><th>Original rules</th></tr></thead><tbody>${rows.map(r=>`<tr>${r.map((c,i)=>`<td style="white-space:normal">${i===0?`<b>${esc(c)}</b>`:esc(c)}</td>`).join('')}</tr>`).join('')}</tbody>`;
@@ -262,13 +270,21 @@ function trades(){
   $('trades').innerHTML=`<thead><tr>${cols.map((c,i)=>`<th class="${i>1&&i!==6?'n':''}">${c}</th>`).join('')}</tr></thead><tbody>${t.slice().reverse().map(x=>`<tr><td>${esc(x.entryDate)}</td><td>${esc(x.exitDate)}</td><td class="n">${esc(x.sessionsHeld)}</td><td class="n">${esc(x.quantity)}</td><td class="n">${esc(x.entryPrice.toFixed(2))}</td><td class="n">${esc(x.exitPrice.toFixed(2))}</td><td>${esc(x.exitReason.toLowerCase().replaceAll('_',' '))}${x.gapExit?' (gap)':''}</td><td class="n ${x.netPnl<0?'dn':''}">${esc(inr(x.netPnl))}</td><td class="n ${x.netPnl<0?'dn':''}">${esc(pc(x.returnPct))}</td></tr>`).join('')}</tbody>`;
 }
 
+function variants(){
+  const v=D.variants;if(!v)return;
+  $('variantsBand').hidden=false;
+  const cols=['Setting','CAGR','Max fall','Worst day','Worst trade','2016–26 CAGR','2016–26 max fall','Trades','Gap stops','Worst gap'];
+  $('variants').innerHTML=`<thead><tr>${cols.map((c,i)=>`<th class="${i?'n':''}">${c}</th>`).join('')}</tr></thead><tbody>${v.map((x,i)=>`<tr><td style="white-space:normal">${i===0?`<b>${esc(x.label)}</b>`:esc(x.label)}<br><small>${esc(x.note)}</small></td><td class="n">${pc(x.full.cagrPct)}</td><td class="n">${pc(x.full.maxDrawdownPct)}</td><td class="n dn">${pc(x.full.worstDayPct)}</td><td class="n dn">${pc(x.full.worstTradePctOfEquity)}</td><td class="n">${pc(x.outOfSample.cagrPct)}</td><td class="n">${pc(x.outOfSample.maxDrawdownPct)}</td><td class="n">${esc(x.full.trades)}</td><td class="n">${esc(x.full.gapStopExits)}</td><td class="n">${pc(x.full.worstGapBeyondStopPct)}</td></tr>`).join('')}</tbody>`;
+  $('variantsText').textContent=`Each row changes one setting from the configured rules, starting with ${inr(D.capital)}. Worst day is the largest one-day fall in equity; worst gap is how far below its stop a position was sold when the price opened through the stop.`;
+}
+
 function drawCharts(){drawEquity();drawDrawdown()}
 const eqObserver=new ResizeObserver(drawCharts);
 $('cap10').onclick=()=>{cap='10000';periods()};
 $('cap100').onclick=()=>{cap='100000';periods()};
 load().then(data=>{
   D=data;cap=String(D.capital);
-  header();periods();years();rules();trades();
+  header();periods();years();rules();variants();trades();
   eqObserver.observe($('eqWrap'));
   $('status').textContent=`Data: ${D.data.etfCandles} daily ${D.symbol} candles, ${D.data.from} to ${D.data.to}; generated ${new Date(D.generatedAt).toLocaleString()}.`;
 }).catch(e=>{$('headline').textContent='Report data not found';$('lede').textContent=e.message});

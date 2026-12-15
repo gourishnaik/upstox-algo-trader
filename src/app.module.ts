@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
+import { BrokerStopService } from './broker-stop.service';
 import { ExecutionService } from './execution.service';
 import { MarketDataService } from './market-data.service';
 import { RiskService } from './risk.service';
@@ -12,6 +13,6 @@ import { UpstoxService } from './upstox.service';
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true })],
   controllers: [AppController],
-  providers: [StoreService, UpstoxService, MarketDataService, RiskService, ExecutionService, StrategyService, SchedulerService],
+  providers: [StoreService, UpstoxService, MarketDataService, RiskService, ExecutionService, BrokerStopService, StrategyService, SchedulerService],
 })
 export class AppModule {}

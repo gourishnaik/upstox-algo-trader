@@ -175,14 +175,20 @@ export class ExecutionService {
     return `${ORDER_TAG_PREFIX}${side === 'BUY' ? 'B' : 'S'}-${date.slice(2).replaceAll('-', '')}-${attempt}`;
   }
 
-  /** Records a broker order with our tag that the book does not know (e.g. after state loss). */
-  adoptBrokerOrder(broker: any): OrderRecord {
+  /** Follows an order already at the broker until it is final or times out (the rest is then cancelled). */
+  follow(id: string) { return this.awaitFill(id); }
+
+  /**
+   * Records a broker order the book does not know: one with our tag (e.g. after state loss), or
+   * one the broker placed for us (a triggered GTT stop).
+   */
+  adoptBrokerOrder(broker: any, opts: { reason?: string; positionId?: string } = {}): OrderRecord {
     const filled = Number(broker.filled_quantity) || 0, quantity = Number(broker.quantity) || filled;
     const order: OrderRecord = {
       id: randomUUID(), brokerOrderId: String(broker.order_id), instrumentKey: String(broker.instrument_token), symbol: String(broker.trading_symbol || broker.tradingsymbol || '').replace(/-EQ$/, ''),
       side: String(broker.transaction_type).toUpperCase() === 'SELL' ? 'SELL' : 'BUY', quantity, price: Number(broker.average_price) || Number(broker.price) || 0,
       executedPrice: Number(broker.average_price) || undefined, filledQuantity: filled, bookedQuantity: 0, charges: 0,
-      status: mapBrokerStatus(broker.status, filled, quantity), mode: 'LIVE', tag: String(broker.tag), createdAt: new Date().toISOString(), reason: 'RECOVERED_FROM_BROKER',
+      status: mapBrokerStatus(broker.status, filled, quantity), mode: 'LIVE', tag: String(broker.tag || `EXT-${broker.order_id}`), createdAt: new Date().toISOString(), reason: opts.reason || 'RECOVERED_FROM_BROKER', positionId: opts.positionId,
     };
     this.store.updateBook(b => b.orders.unshift(order));
     this.store.log('WARN', 'reconcile', `Adopted unknown broker order ${order.brokerOrderId} (${order.tag}, ${order.side} ${filled}/${quantity})`);

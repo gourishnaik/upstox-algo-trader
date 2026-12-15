@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { loadConfig, STRATEGY_ID } from './config';
+import { BrokerStopService } from './broker-stop.service';
+import { loadConfig, ORDER_TAG_PREFIX, STRATEGY_ID } from './config';
 import { istDate, istTime, previousTradingDay, tradingDaysBetween, tradingDaysInclusive } from './core/calendar';
-import { entryBlockers, indicatorExitReason, openLevels, priceExitReason, sizeEntry, updateLevels } from './core/strategy-core';
+import { entryBlockers, indicatorExitReason, lossLimitStop, openLevels, priceExitReason, sizeEntry, updateLevels } from './core/strategy-core';
 import { ExitReason, OrderRecord, Position } from './domain';
 import { DuplicateOrderError, ExecutionService, isFinal } from './execution.service';
 import { MarketDataService, MarketQuote } from './market-data.service';
@@ -18,7 +19,10 @@ export class StrategyService {
   /** Throttles repeated log lines: key -> last message. */
   private lastLogged = new Map<string, string>();
   private lastStopLog = 0;
-  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private risk: RiskService, private execution: ExecutionService) {}
+  /** Last time a usable (fresh, sane) price was seen; the start time until then. */
+  private lastGoodQuoteAt = Date.now();
+  private blindAlerted = false;
+  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private risk: RiskService, private execution: ExecutionService, private brokerStop: BrokerStopService) {}
 
   private logOnce(key: string, level: 'INFO' | 'WARN' | 'ERROR', category: string, message: string, data?: unknown) {
     if (this.lastLogged.get(key) === message) return;
@@ -28,6 +32,35 @@ export class StrategyService {
 
   position() { return this.risk.openPosition(); }
 
+  /** Monitoring health for the dashboard: how long the engine has gone without a usable price. */
+  health(now = Date.now()) {
+    const blindSeconds = Math.max(0, (now - this.lastGoodQuoteAt) / 1000);
+    return { lastGoodQuoteAt: new Date(this.lastGoodQuoteAt).toISOString(), blindSeconds, alert: this.blindAlerted, brokerStopEnabled: this.brokerStop.enabled() };
+  }
+
+  /** What still protects the position while the engine cannot see prices. */
+  protectionText() {
+    const p = this.position(), bs = p?.brokerStop;
+    if (bs?.status === 'ACTIVE') return `Broker stop GTT ${bs.gttId} at ${f2(bs.triggerPrice)} is resting at Upstox.`;
+    if (!this.brokerStop.enabled()) return loadConfig().mode === 'LIVE' ? 'BROKER_STOP_ENABLED=false: nothing protects the position at the broker. Check it in the Upstox app.' : 'Paper mode: no broker-side stop.';
+    return `No broker stop is active${bs?.lastError ? ` (${bs.lastError})` : ''}: nothing protects the position at the broker. Check it in the Upstox app.`;
+  }
+
+  /** Called when no usable price arrived this tick. Alerts once the gap passes DATA_OUTAGE_ALERT_SECONDS. */
+  noteBlind(why: string, now = new Date()) {
+    const p = this.position(), cfg = loadConfig();
+    if (!p || this.blindAlerted) return;
+    const seconds = (now.getTime() - this.lastGoodQuoteAt) / 1000;
+    if (seconds < cfg.dataOutageAlertSeconds) return;
+    this.blindAlerted = true;
+    this.store.log('ERROR', 'monitoring', `No usable ${cfg.symbol} price for ${seconds.toFixed(0)}s (${why}) while holding ${p.quantity} units: the engine cannot check its stop at ${f2(p.effectiveStop)}. ${this.protectionText()}`);
+  }
+  private noteSeen(now: Date) {
+    if (this.blindAlerted) this.store.log('INFO', 'monitoring', `Price feed recovered after ${((now.getTime() - this.lastGoodQuoteAt) / 1000).toFixed(0)}s; stop monitoring resumed`);
+    this.blindAlerted = false;
+    this.lastGoodQuoteAt = now.getTime();
+  }
+
   /**
    * One market-hours cycle: price exits on every tick, indicator exits once the configured time
    * has passed, and entries only inside the buy window.
@@ -36,11 +69,19 @@ export class StrategyService {
     const cfg = loadConfig(), time = istTime(now);
     let quote: MarketQuote;
     try { quote = await this.marketData.quote(); }
-    catch (error) { this.logOnce('quote', 'ERROR', 'market-data', `Quote unavailable: ${(error as Error).message}; exits and entries wait for the next tick`); return; }
+    catch (error) {
+      this.logOnce('quote', 'ERROR', 'market-data', `Quote unavailable: ${(error as Error).message}; exits and entries wait for the next tick`);
+      this.noteBlind((error as Error).message, now);
+      return;
+    }
     this.lastLogged.delete('quote');
+    if (quote.stale || quote.suspect) this.noteBlind(quote.stale ? `last trade ${quote.ageSeconds.toFixed(0)}s old` : 'price failed the Nifty tracking check', now);
+    else this.noteSeen(now);
     if (quote.stale) this.logOnce('stale', 'WARN', 'market-data', `${cfg.symbol} quote is stale (last trade ${quote.ageSeconds.toFixed(0)}s ago, limit ${cfg.maxQuoteAgeSeconds}s): entries blocked`);
     else this.lastLogged.delete('stale');
 
+    // Roll the day/month references first, so a loss-limit exit measures from today's start.
+    this.risk.track(now);
     const position = this.position();
     if (position && !quote.suspect) await this.monitorPosition(position, quote.etf.price, now);
     this.risk.track(now);
@@ -63,11 +104,39 @@ export class StrategyService {
       this.lastStopLog = Date.now();
       this.store.log('INFO', 'trailing', `Stop raised to ${f2(p.effectiveStop)} (new high ${f2(p.highestPrice)})`);
     }
-    const reason = priceExitReason(p, price);
+    const portfolio = this.store.book().portfolio;
+    const limit = lossLimitStop({ cash: portfolio.cash, quantity: p.quantity, dayStartEquity: portfolio.dayStartEquity, monthPeakEquity: portfolio.monthPeakEquity, cfg });
+    const reason = priceExitReason(p, price) ?? (limit && price <= limit.price ? limit.reason : undefined);
     if (reason) {
-      this.store.log('TRADE', 'exit', `${reason} triggered at ${f2(price)} (stop ${f2(p.effectiveStop)}, target ${f2(p.target)}, high ${f2(p.highestPrice)})`);
+      this.store.log('TRADE', 'exit', `${reason} triggered at ${f2(price)} (stop ${f2(p.effectiveStop)}${limit ? `, loss-limit level ${f2(limit.price)}` : ''}, target ${f2(p.target)}, high ${f2(p.highestPrice)})`);
       await this.exit(reason, price, now);
+      return;
     }
+    await this.brokerStop.sync(p, now);
+  }
+
+  /**
+   * Books a sell the broker made for this position without the engine: the GTT stop firing.
+   * Matched by the GTT's order id when Upstox reports it, otherwise by an untagged SELL of the
+   * same instrument and quantity. Other untagged sells (manual sales) are left to the holdings
+   * reconciliation. Returns true if something was booked.
+   */
+  async bookBrokerStopSell(): Promise<boolean> {
+    const p = this.position(), bs = p?.brokerStop;
+    if (!p || !bs?.gttId || loadConfig().mode !== 'LIVE') return false;
+    const [orders, details] = await Promise.all([this.upstox.orders(), this.upstox.gttDetails(bs.gttId).catch(() => undefined)]);
+    const known = new Set(this.store.book().orders.map(o => o.brokerOrderId).filter(Boolean));
+    const gttOrderId = details?.rules?.find((r: any) => r?.order_id)?.order_id;
+    const match = orders.find(o => !known.has(String(o.order_id)) && (gttOrderId
+      ? String(o.order_id) === String(gttOrderId)
+      : o.instrument_token === p.instrumentKey && String(o.transaction_type).toUpperCase() === 'SELL' && !String(o.tag || '').startsWith(ORDER_TAG_PREFIX) && Number(o.quantity) === bs.quantity && !['rejected', 'cancelled'].includes(String(o.status).toLowerCase())));
+    if (!match) return false;
+    this.brokerStop.markTriggered(p.id);
+    this.store.log('TRADE', 'broker-stop', `Broker stop GTT ${bs.gttId} fired: broker order ${match.order_id} (${match.status}, ${match.filled_quantity || 0}/${match.quantity} filled)`);
+    const record = this.execution.adoptBrokerOrder(match, { reason: 'BROKER_STOP', positionId: p.id });
+    const followed = this.execution.isActive(record) ? await this.execution.follow(record.id) : await this.execution.refresh(record.id);
+    this.applyFill(followed);
+    return true;
   }
 
   /** EMA cross-down or holding-period exit, from the last completed daily candle. */
@@ -85,16 +154,32 @@ export class StrategyService {
     await this.exit(reason, price, now);
   }
 
-  /** Sells the whole open position at market. Retried on later ticks until flat. */
-  async exit(reason: ExitReason, refPrice: number, now = new Date()) {
-    const p = this.position();
+  /**
+   * Sells the whole open position at market. Retried on later ticks until flat. In live mode
+   * the broker stop is cancelled first; if it has already fired, its sell is booked instead.
+   * `force` (operator exits) ignores MAX_EXIT_ATTEMPTS_PER_DAY.
+   */
+  async exit(reason: ExitReason, refPrice: number, now = new Date(), force = false) {
+    let p = this.position();
     if (!p) return;
     const cfg = loadConfig(), date = istDate(now), key = `${p.id}:${date}`;
     const attempts = this.store.book().exitAttempts[key] || 0;
     if (this.execution.activeOrders().some(o => o.side === 'SELL')) { this.logOnce(`exit-working-${p.id}`, 'INFO', 'exit', 'Exit order already working; waiting for it to finish'); return; }
-    if (attempts >= cfg.maxExitAttemptsPerDay) {
+    if (attempts >= cfg.maxExitAttemptsPerDay && !force) {
       this.logOnce(`exit-cap-${key}`, 'ERROR', 'exit', `Exit for ${reason} has failed ${attempts} times today (MAX_EXIT_ATTEMPTS_PER_DAY); manual action required: sell ${p.quantity} ${p.symbol} at the broker`);
+      // The engine cannot sell: keep (or restore) the broker stop as the remaining protection.
+      await this.brokerStop.sync(p, now);
       return;
+    }
+    if (p.brokerStop?.status === 'ACTIVE' || p.brokerStop?.status === 'TRIGGERED') {
+      const cancelled = p.brokerStop.status === 'ACTIVE' ? await this.brokerStop.cancel(p, `engine exit: ${reason}`) : 'triggered';
+      if (cancelled === 'triggered' || cancelled === 'unknown') {
+        const booked = await this.bookBrokerStopSell().catch(error => { this.store.log('ERROR', 'broker-stop', `Could not book the broker stop's sell: ${(error as Error).message}`); return false; });
+        if (booked || this.execution.activeOrders().some(o => o.side === 'SELL')) { if (!this.position()) return; this.logOnce(`exit-gtt-${p.id}`, 'INFO', 'exit', 'Broker stop sell is working; waiting for it'); return; }
+        if (cancelled === 'unknown') this.store.log('WARN', 'exit', 'Broker stop state unknown and no broker sell found; selling now (a second sell would be refused for lack of holdings)');
+      }
+      p = this.position();
+      if (!p) return;
     }
     this.store.updateBook(b => { b.exitAttempts[key] = attempts + 1; });
     try {
@@ -157,6 +242,8 @@ export class StrategyService {
     try {
       const order = await this.execution.execute({ side: 'BUY', quantity: size.quantity, refPrice: quote.etf.price, reason: 'ENTRY_EMA_CROSS_UP', tag: this.execution.newTag('BUY', date, attempts + 1) }, this.marketData.etfKey(), cfg.symbol);
       this.applyFill(order, now, { signalDate, plannedRisk: size.plannedRisk });
+      // Put the broker-side stop in place straight after the fill, not on the next tick.
+      if (this.position()) await this.brokerStop.sync(this.position()!, now);
     } catch (error) {
       const message = (error as Error).message;
       const order = this.store.book().orders.find(o => o.tag === this.execution.newTag('BUY', date, attempts + 1));
@@ -238,13 +325,19 @@ export class StrategyService {
     } else this.store.log('TRADE', 'exit', `Sold ${quantity} ${o.symbol} at ${f2(price)} (partial)`);
   }
 
-  /** Operator action: sell the whole position now, outside the strategy rules. */
-  async manualExit() {
+  /**
+   * Operator action: sell the whole position now, outside the strategy rules. Works without a
+   * fresh quote (the last known price is only the paper fill / log reference) and ignores the
+   * daily exit-attempt cap.
+   */
+  async manualExit(reason: 'MANUAL_EXIT' | 'EMERGENCY_EXIT' = 'MANUAL_EXIT') {
     const p = this.position();
     if (!p) throw new Error('No open position');
-    const quote = await this.marketData.quote();
-    this.store.log('WARN', 'exit', `Manual exit requested by operator at ~${f2(quote.etf.price)}`);
-    await this.exit('MANUAL_EXIT', quote.etf.price);
+    let price = p.lastPrice || p.entryPrice;
+    try { price = (await this.marketData.quote()).etf.price; }
+    catch (error) { this.store.log('WARN', 'exit', `No fresh quote for the ${reason} (${(error as Error).message}); selling at market anyway, reference ${f2(price)}`); }
+    this.store.log('WARN', 'exit', `${reason === 'EMERGENCY_EXIT' ? 'EMERGENCY EXIT' : 'Manual exit'} requested by operator at ~${f2(price)}`);
+    await this.exit(reason, price, new Date(), true);
     return this.position() ? { status: 'pending', remaining: this.position()!.quantity } : { status: 'closed' };
   }
 }

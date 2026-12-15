@@ -123,6 +123,35 @@ export class UpstoxService {
     return total;
   }
 
+  /**
+   * Places a single-leg GTT that sells `quantity` (delivery) once the price falls to
+   * `triggerPrice`: a stop-loss resting at the broker, valid while the engine is offline.
+   * Never retried here. Returns the GTT id.
+   */
+  async placeGttStop(input: { instrumentKey: string; quantity: number; triggerPrice: number }) {
+    const data: any = await this.api('/v3/order/gtt/place', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'SINGLE', quantity: input.quantity, product: 'D', instrument_token: input.instrumentKey, transaction_type: 'SELL', rules: [{ strategy: 'ENTRY', trigger_type: 'BELOW', trigger_price: input.triggerPrice }] }),
+    });
+    const id = data?.gtt_order_ids?.[0] ?? data?.gtt_order_id;
+    if (!id) throw new BrokerError('Upstox accepted the GTT but returned no id');
+    return String(id);
+  }
+  /** Moves an untriggered GTT stop. Returns the GTT id the broker reports (normally unchanged). */
+  async modifyGttStop(input: { gttId: string; quantity: number; triggerPrice: number }) {
+    const data: any = await this.api('/v3/order/gtt/modify', {
+      method: 'PUT',
+      body: JSON.stringify({ type: 'SINGLE', quantity: input.quantity, gtt_order_id: input.gttId, rules: [{ strategy: 'ENTRY', trigger_type: 'BELOW', trigger_price: input.triggerPrice }] }),
+    });
+    return String(data?.gtt_order_ids?.[0] ?? data?.gtt_order_id ?? input.gttId);
+  }
+  cancelGtt(gttId: string) { return this.api('/v3/order/gtt/cancel', { method: 'DELETE', body: JSON.stringify({ gtt_order_id: gttId }) }); }
+  /** GTT details, or undefined if the broker no longer lists it (completed GTTs are not returned). */
+  async gttDetails(gttId: string): Promise<any | undefined> {
+    const data = await this.api(`/v3/order/gtt?gtt_order_id=${encodeURIComponent(gttId)}`);
+    return Array.isArray(data) ? data[0] : data || undefined;
+  }
+
   /** Places a delivery MARKET order and returns the broker order id. Never retried. */
   async placeMarketOrder(input: { instrumentKey: string; side: Side; quantity: number; tag: string }) {
     const data: any = await this.api('/v3/order/place', {

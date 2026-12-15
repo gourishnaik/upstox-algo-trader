@@ -9,12 +9,14 @@
  *    open, not at the level. Fills get slippage; every order pays modelled charges.
  *  - The trailing high only updates as the path reaches it, so a stop never benefits from a
  *    high printed later in the same day.
+ *  - With EXIT_ON_DAILY_LOSS_LIMIT / EXIT_ON_MONTHLY_DRAWDOWN_LIMIT, the price at which equity
+ *    reaches the limit acts as one more stop for the day (fixed at the day's start).
  */
 import { StrategyConfig } from '../config';
 import { Candle, DailySignal, ExitReason, PositionLevels } from '../domain';
 import { monthOf } from '../core/calendar';
 import { estimateCharges } from '../core/charges';
-import { candleDate, cleanEtfBars, entryBlockers, indicatorExitReason, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, updateLevels } from '../core/strategy-core';
+import { candleDate, cleanEtfBars, entryBlockers, indicatorExitReason, LossLimitStop, lossLimitStop, openLevels, priceExitReason, riskGate, signalSeries, sizeEntry, updateLevels } from '../core/strategy-core';
 import { computeMetrics, Metrics } from './metrics';
 
 export interface BacktestTrade {
@@ -38,6 +40,8 @@ export interface BacktestTrade {
   plannedRisk: number;
   equityAtEntry: number;
   gapExit: boolean;
+  /** Stop level in force when a stop-type exit happened (stop, trailing stop or loss limit). */
+  stopLevelAtExit?: number;
 }
 
 export interface EquityPoint { date: string; equity: number; cash: number; inPosition: boolean; }
@@ -59,7 +63,14 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
   let dayStartEquity = cash, monthPeakEquity = cash, month = '';
   const trades: BacktestTrade[] = [], equity: EquityPoint[] = [], blockedEntries: { date: string; reasons: string[] }[] = [];
 
-  const close = (i: number, rawPrice: number, reason: ExitReason, gapExit: boolean) => {
+  /** Loss-limit stop for the current day; recomputed at the day's start and after an entry. */
+  let limit: LossLimitStop | undefined;
+  const refreshLimit = () => { limit = position ? lossLimitStop({ cash, quantity: position.quantity, dayStartEquity, monthPeakEquity, cfg }) : undefined; };
+  const stopLevel = (p: OpenPosition) => Math.max(p.levels.effectiveStop, limit?.price ?? Number.NEGATIVE_INFINITY);
+  /** The higher level is reached first on a fall, so it names the exit. */
+  const stopReason = (p: OpenPosition): ExitReason => (limit && limit.price > p.levels.effectiveStop ? limit.reason : priceExitReason(p.levels, p.levels.effectiveStop)!);
+
+  const close = (i: number, rawPrice: number, reason: ExitReason, gapExit: boolean, stopLevelAtExit?: number) => {
     const p = position!;
     const fill = rawPrice * (1 - cfg.slippagePct);
     const charges = estimateCharges('SELL', fill, p.quantity, cfg.charges).total;
@@ -68,7 +79,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
     trades.push({
       signalDate: p.signalDate, entryDate: p.entryDate, exitDate: candleDate(etf[i]), quantity: p.quantity, entryPrice: p.entryPrice, exitPrice: fill,
       initialStop: p.levels.initialStop, target: p.levels.target, highestPrice: p.levels.highestPrice, finalStop: p.levels.effectiveStop, trailingActivated: p.levels.trailingActive,
-      exitReason: reason, sessionsHeld: i - p.entryIndex + 1, grossPnl, charges: totalCharges, netPnl, returnPct: netPnl / (p.quantity * p.entryPrice), plannedRisk: p.plannedRisk, equityAtEntry: p.equityAtEntry, gapExit,
+      exitReason: reason, sessionsHeld: i - p.entryIndex + 1, grossPnl, charges: totalCharges, netPnl, returnPct: netPnl / (p.quantity * p.entryPrice), plannedRisk: p.plannedRisk, equityAtEntry: p.equityAtEntry, gapExit, stopLevelAtExit,
     });
     position = undefined; pendingExit = undefined; lastExitIndex = i; lastExitDate = candleDate(etf[i]);
   };
@@ -76,12 +87,14 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
   /** Walks one price vertex of the intraday path. Returns true if the position was closed. */
   const visit = (i: number, from: number, to: number, isOpenGap: boolean) => {
     const p = position!;
+    const level = stopLevel(p);
     if (isOpenGap) {
       // Overnight gap: a market order at the open fills at the open, beyond the level.
+      if (to <= level) { close(i, to, stopReason(p), true, level); return true; }
       const reason = priceExitReason(p.levels, to);
       if (reason) { close(i, to, reason, true); return true; }
-    } else if (to < from && to <= p.levels.effectiveStop) {
-      close(i, Math.min(from, p.levels.effectiveStop), priceExitReason(p.levels, p.levels.effectiveStop)!, false); return true;
+    } else if (to < from && to <= level) {
+      close(i, Math.min(from, level), stopReason(p), false, level); return true;
     } else if (to > from && p.levels.target !== undefined && to >= p.levels.target) {
       close(i, Math.max(from, p.levels.target), 'PROFIT_TARGET', false); return true;
     }
@@ -102,10 +115,11 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
     if (monthOf(date) !== month) { month = monthOf(date); monthPeakEquity = prevEquity; }
 
     let enteredToday = false;
+    refreshLimit();
     // 1. Indicator exit decided at yesterday's close fills at today's open.
     if (position && pendingExit) {
-      const reason = bar.open <= position.levels.effectiveStop ? priceExitReason(position.levels, bar.open)! : pendingExit;
-      close(i, bar.open, reason, bar.open <= position.levels.effectiveStop);
+      const level = stopLevel(position), gap = bar.open <= level;
+      close(i, bar.open, gap ? stopReason(position) : pendingExit, gap, gap ? level : undefined);
     }
 
     // 2. Entry from yesterday's signal, executed at today's open if the trend still holds.
@@ -129,6 +143,7 @@ export function runBacktest(rawEtf: Candle[], index: Candle[], cfg: StrategyConf
         cash -= size.quantity * fill + charges;
         position = { levels: openLevels(fill, cfg), quantity: size.quantity, entryPrice: fill, entryIndex: i, entryDate: date, signalDate: prevSignal.date, entryCharges: charges, plannedRisk: size.plannedRisk, equityAtEntry: equityNow };
         enteredToday = true;
+        refreshLimit();
       }
     }
 

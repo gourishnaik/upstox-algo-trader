@@ -5,7 +5,24 @@ export type Side = 'BUY' | 'SELL';
 
 export interface Candle { timestamp: string; open: number; high: number; low: number; close: number; volume: number; }
 
-export type ExitReason = 'STOP_LOSS' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'MANUAL_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA';
+export type ExitReason = 'STOP_LOSS' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT' | 'BROKER_STOP' | 'MANUAL_EXIT' | 'EMERGENCY_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA';
+
+/**
+ * Stop-loss order resting at the broker (Upstox GTT), live mode only. It is a backstop for
+ * when the engine cannot watch prices: its trigger sits BROKER_STOP_BUFFER_PERCENT below the
+ * engine's own stop, so in normal operation the engine exits first.
+ */
+export interface BrokerStop {
+  gttId?: string;
+  triggerPrice: number;
+  quantity: number;
+  status: 'ACTIVE' | 'CANCELLED' | 'TRIGGERED' | 'FAILED';
+  placedAt?: string;
+  updatedAt: string;
+  lastError?: string;
+  /** No new place/modify attempt before this time after a failure. */
+  retryAfter?: string;
+}
 
 /** Protective levels of an open position. Persisted so a restart resumes with the same stop. */
 export interface PositionLevels {
@@ -41,6 +58,8 @@ export interface Position extends PositionLevels {
   exitTime?: string;
   exitReason?: ExitReason;
   exitCharges?: number;
+  /** Live mode: the protective GTT stop at the broker. */
+  brokerStop?: BrokerStop;
   /** Net of all charges. */
   realizedPnl?: number;
   /** Quantity already sold by partial exits, and their proceeds net of charges. */

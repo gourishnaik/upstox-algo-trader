@@ -23,7 +23,7 @@ All parameters come from environment variables (see `.env.example`). Defaults:
 | Other exits | EMA 20 crosses below EMA 50 (completed candle, acted on from 09:20 next session), or 30 sessions held |
 | Re-entry | A fresh signal dated after the exit, and 3 full trading days after the exit |
 | Positions | One at a time, long only |
-| Risk halts (block new buys only) | Daily loss ≥ 1% of day-start equity, monthly drawdown ≥ 3% from the month's peak, emergency stop |
+| Risk halts | Daily loss ≥ 1% of day-start equity, monthly drawdown ≥ 3% from the month's peak, emergency stop. They block new buys; with `EXIT_ON_DAILY_LOSS_LIMIT` / `EXIT_ON_MONTHLY_DRAWDOWN_LIMIT` they also sell |
 
 Price exits (stop, trailing stop, target) are checked every `MONITOR_INTERVAL_SECONDS` (10 s)
 throughout market hours, independently of the buy window. Exits are never blocked by risk
@@ -107,19 +107,44 @@ TRAILING_SL_PERCENT=12
 MAX_HOLDING_DAYS=250
 MAX_POSITION_ALLOCATION_PERCENT=100
 MAX_RISK_PER_TRADE_PERCENT=3
-MAX_MONTHLY_DRAWDOWN_PERCENT=6
+MAX_DAILY_LOSS_PERCENT=5
+EXIT_ON_DAILY_LOSS_LIMIT=true     # sell, not only stop buying
+MAX_MONTHLY_DRAWDOWN_PERCENT=10
+EXIT_ON_MONTHLY_DRAWDOWN_LIMIT=true
 ```
 
 | Period | Capital | CAGR | Max DD | Sharpe | Buy & hold CAGR / DD |
 | --- | --- | --- | --- | --- | --- |
-| 2005–2026 (full) | ₹10,000 | 9.17% | 27.9% | 0.77 | 12.72% / 59.7% |
-| 2005–2015 (in-sample) | ₹10,000 | 7.64% | 27.9% | 0.57 | 12.84% / 59.7% |
+| 2005–2026 (full) | ₹10,000 | 9.49% | 22.8% | 0.81 | 12.72% / 59.7% |
+| 2005–2015 (in-sample) | ₹10,000 | 8.25% | 22.8% | 0.63 | 12.84% / 59.7% |
 | 2016–2026 (out-of-sample) | ₹10,000 | 10.21% | 19.3% | 1.09 | 12.59% / 36.3% |
+| 2005–2026 (full) | ₹1,00,000 | 10.32% | 20.2% | 0.88 | 12.72% / 59.7% |
 | 2016–2026 (out-of-sample) | ₹1,00,000 | 11.05% | 18.0% | 1.17 | — |
 
-Full period at ₹10,000: 54 trades, 44% win rate, profit factor 3.16, final ₹68,558 (buy and
-hold: ₹1,38,441). It earns less than holding the ETF but with less than half the drawdown.
-`npm run backtest:compare` writes `data/reports/compare.json`, shown at `/report.html`.
+It earns less than holding the ETF but with about a third of its drawdown.
+`npm run backtest:compare` writes `data/reports/compare.json`, shown at `/report.html`
+together with the alternatives below.
+
+### Safety alternatives (₹10,000, each changes one setting)
+
+| Setting | CAGR | Max DD | Worst day | 2016–26 CAGR / DD |
+| --- | --- | --- | --- | --- |
+| Profile above | 9.49% | 22.8% | −5.9% | 10.21% / 19.3% |
+| Position 75% of capital | 7.10% | 20.1% | −5.4% | 7.51% / 15.8% |
+| Position 50% of capital | 4.57% | 17.2% | −5.4% | 4.59% / 12.1% |
+| Position 25% of capital | 1.40% | 13.2% | −3.5% | 1.52% / 8.3% |
+| Trailing stop 10% / 15% | 9.00% / 9.43% | 23.0% / 22.9% | −5.9% | 9.95% / 10.21% |
+| Loss limits only block buys | 9.98% | 27.5% | −11.7% | 10.21% / 19.3% |
+| Sell at a 2% daily loss | −4.09% | 68.7% | −6.0% | 3.23% / 31.9% |
+
+- Lower exposure cuts drawdown less than it cuts return: idle cash earns nothing here, and at
+  ₹10,000 the fixed ₹20 brokerage and DP charge weigh more on smaller positions.
+- Selling on the loss limits costs about 0.5% a year but halves the worst day. A tight daily
+  exit (1–2%) is harmful: a full position trips it on ordinary moves and churns the account.
+- Overnight gaps through a stop happened twice in 2005–2026; the worst filled 0.7% below the
+  stop (more with tighter daily exits). A stop cannot cap a gap loss; exposure can.
+- The loss-limit levels were chosen on 2005–2015 and left 2016–2026 unchanged; nearby values
+  (monthly 10–15%, daily 4–5%) behave alike, while monthly 8% or daily ≤ 2% are clearly worse.
 
 ## Reliability
 
@@ -141,13 +166,29 @@ hold: ₹1,38,441). It earns less than holding the ETF but with less than half t
   until confirmed.
 - **Holidays**: the NSE holiday calendar is loaded from Upstox daily (weekends always skipped).
 - **Reconciliation** (live): at start-up, before the open, while orders are working and after
-  the close. It adopts orders sent before a crash and checks broker holdings against the book.
+  the close. It adopts orders sent before a crash, books a broker stop that fired while the app
+  was away, and checks broker holdings against the book.
+
+## Safety controls
+
+| Risk | Control |
+| --- | --- |
+| App, network or price feed down while holding (live) | **Broker-side stop**: an Upstox GTT sell order rests at the broker, `BROKER_STOP_BUFFER_PERCENT` (0.5%) below the engine's stop, raised as the trailing stop rises (never lowered). The engine cancels it just before its own sell; if it has already fired, its sell is booked instead of selling twice. Placement failures are logged and retried every minute and never block the engine. |
+| No usable price | After `DATA_OUTAGE_ALERT_SECONDS` (60 s) without a fresh, sane quote while holding, an ERROR log and a dashboard banner say what still protects the position. Being logged out of Upstox during market hours while holding is an ERROR too. |
+| Losses on the open position | `EXIT_ON_DAILY_LOSS_LIMIT` / `EXIT_ON_MONTHLY_DRAWDOWN_LIMIT` sell at the price where equity reaches the limit; otherwise the limits only block new buys. |
+| Overnight gaps | Modelled in the backtest (fills at the open) and reported as gap exits and the worst fill below a stop. No stop prevents them; position size is the control. |
+| Something is wrong | **Emergency stop** on the dashboard blocks new buys and offers to sell the position now (emergency exit). The exit works without a fresh quote and ignores the daily exit-attempt cap. |
+
+Check the broker stop on your first live trade: Upstox documents single-leg GTTs with an
+`ENTRY` rule and `BELOW` trigger, but delivery sells may need your demat (eDIS/TPIN)
+authorisation, and a GTT on shares bought the same day may be refused until they settle. The
+dashboard's position card shows the GTT id and trigger, or the broker's error.
 
 ## Logs
 
 Every decision is logged with a level and category: `startup`, `signal`, `entry`, `order`,
-`trailing`, `exit`, `risk`, `reconcile`, `market-data`, `heartbeat` (every 15 min), `summary`
-(daily). `TRADE` lines mark buys, sells, trailing activation and signals.
+`trailing`, `exit`, `risk`, `reconcile`, `market-data`, `broker-stop`, `monitoring`,
+`heartbeat` (every 15 min), `summary` (daily). `TRADE` lines mark buys, sells, trailing activation and signals.
 
 - stdout: `docker compose logs -f trader`
 - files: `data/logs/YYYY-MM-DD.jsonl` (one JSON object per line, UTC date)
@@ -162,7 +203,8 @@ Every decision is logged with a level and category: `startup`, `signal`, `entry`
 - `GET /api/events`: live dashboard stream (server-sent events)
 - `GET /api/backtest/latest`: latest backtest report
 - `POST /api/controls/emergency-stop` `{ "reason": "...", "flatten": false }`: block new buys
-  (`flatten: true` also sells the position now). Also settable with `EMERGENCY_STOP=true`
+  (`flatten: true` is an emergency exit: cancel the broker stop and sell now). Also settable
+  with `EMERGENCY_STOP=true` (blocks buys only)
 - `POST /api/controls/resume`: clear the emergency stop (reconnecting Upstox does not)
 - `POST /api/controls/exit-position`: sell the whole position at market now
 - `GET /api/auth/login`, `GET /api/auth/callback`: Upstox OAuth
@@ -170,9 +212,9 @@ Every decision is logged with a level and category: `startup`, `signal`, `entry`
 
 ## Known limits
 
-- Stops are enforced by this app, not by a resting broker order. If the app is down or Upstox is
-  disconnected during market hours, the position is unprotected. Keep it running and reconnect
-  daily.
+- The primary stop is enforced by this app every `MONITOR_INTERVAL_SECONDS`. In live mode the
+  GTT broker stop is a backstop, triggering 0.5% lower. In paper mode there is no backstop.
+- Any stop sells at the next available price: an opening gap fills below it.
 - The backtest fills entries at the open rather than inside the buy window, and assumes an
   intraday path from daily OHLC.
 - Protect the operator API (it has no authentication) and keep `.env` and `data/` private.

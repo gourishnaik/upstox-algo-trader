@@ -43,9 +43,12 @@ export class AppController {
         trailingActivationPct: cfg.trailingActivationPct * 100, trailingDistancePct: cfg.trailingDistancePct * 100,
         maxHoldingDays: cfg.maxHoldingDays, reentryCooldownDays: cfg.reentryCooldownDays, maxAllocationPct: cfg.maxAllocationPct * 100,
         maxRiskPerTradePct: cfg.maxRiskPerTradePct * 100, maxDailyLossPct: cfg.maxDailyLossPct * 100, maxMonthlyDrawdownPct: cfg.maxMonthlyDrawdownPct * 100,
+        exitOnDailyLossLimit: cfg.exitOnDailyLossLimit, exitOnMonthlyDrawdownLimit: cfg.exitOnMonthlyDrawdownLimit,
+        brokerStopEnabled: cfg.brokerStopEnabled, brokerStopBufferPct: cfg.brokerStopBufferPct * 100,
         buyWindow: `${cfg.buyWindowStart}–${cfg.buyWindowEnd} IST`, indicatorExitTime: cfg.indicatorExitTime,
       },
       market: { etf: etfQuote, index: indexQuote, today: istDate(), signalFresh: this.marketData.signalFresh() },
+      monitoring: { ...this.strategy.health(), protection: position ? this.strategy.protectionText() : undefined },
       signal: s.signal, signalUpdatedAt: s.signalUpdatedAt,
       equity: this.risk.equity(), gate, entryBlockers: blockers,
       portfolio: book.portfolio, position,
@@ -89,10 +92,13 @@ export class AppController {
     return { url: '/' };
   }
 
-  /** Blocks new purchases until resumed. Protective exits keep running. `flatten` also sells now. */
+  /**
+   * Blocks new purchases until resumed; protective exits keep running. With `flatten` it is an
+   * emergency exit: the open position is also sold at market now (broker stop cancelled first).
+   */
   @Post('controls/emergency-stop') async emergencyStop(@Body() body: { reason?: string; flatten?: boolean }) {
     this.risk.setEmergencyStop(true, body?.reason || 'Stopped from dashboard');
-    if (body?.flatten && this.risk.openPosition()) await this.strategy.manualExit();
+    if (body?.flatten && this.risk.openPosition()) await this.strategy.manualExit('EMERGENCY_EXIT');
     return this.status();
   }
   @Post('controls/resume') resume() { this.risk.setEmergencyStop(false); return this.status(); }

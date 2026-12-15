@@ -66,6 +66,8 @@ async function main() {
     [`Sharpe (rf ${m.riskFreeRatePct}%)`, f2(m.sharpe)], ['Trades', String(m.trades)], ['Win rate', `${f2(m.winRatePct)}% (${m.wins}W / ${m.losses}L)`],
     ['Profit factor', f2(m.profitFactor)], ['Average win / loss', `${inr(m.averageWin)} / ${inr(m.averageLoss)}`], ['Expectancy per trade', inr(m.expectancy)],
     ['Max consecutive losses', String(m.maxConsecutiveLosses)], ['Max consecutive wins', String(m.maxConsecutiveWins)],
+    ['Worst day / worst trade', `${f2(m.worstDayPct)}% of equity / ${f2(m.worstTradePctOfEquity)}% of equity`],
+    ['Gap exits through a stop', `${m.gapStopExits} (worst filled ${f2(m.worstGapBeyondStopPct)}% below the stop)`],
     ['Average holding', `${f2(m.averageSessionsHeld)} sessions`], ['Time in market', `${f2(m.exposurePct)}%`], ['Total charges', inr(m.totalCharges)],
     ['Exit reasons', Object.entries(m.exitReasons).map(([k, v]) => `${k} ${v}`).join(', ') || '-'],
     [`${cfg.symbol} buy & hold`, `${f2(m.benchmark.buyAndHoldReturnPct)}% total, ${f2(m.benchmark.buyAndHoldCagrPct)}% CAGR, ${f2(m.benchmark.buyAndHoldMaxDrawdownPct)}% max DD`],

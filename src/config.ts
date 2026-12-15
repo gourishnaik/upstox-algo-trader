@@ -49,7 +49,21 @@ export interface StrategyConfig {
   cashBufferPct: number;
   maxDailyLossPct: number;
   maxMonthlyDrawdownPct: number;
+  /** Also sell the open position when the daily loss limit is reached (otherwise it only blocks buys). */
+  exitOnDailyLossLimit: boolean;
+  /** Also sell the open position when the monthly drawdown limit is reached. */
+  exitOnMonthlyDrawdownLimit: boolean;
   emergencyStop: boolean;
+  /** Live: keep a GTT stop-loss at the broker as a backstop for outages. */
+  brokerStopEnabled: boolean;
+  /** How far below the engine's stop the broker stop triggers, so the engine normally acts first. */
+  brokerStopBufferPct: number;
+  /** The broker stop is raised only when the trailing stop has risen at least this much. */
+  brokerStopMinStepPct: number;
+  /** Trigger prices are rounded down to this price step. */
+  brokerStopTick: number;
+  /** Alert when no usable price has been seen for this long while holding a position. */
+  dataOutageAlertSeconds: number;
   buyWindowStart: string;
   buyWindowEnd: string;
   indicatorExitTime: string;
@@ -135,7 +149,14 @@ export function loadConfig(env: Env = process.env): StrategyConfig {
     cashBufferPct: r.percent('CASH_BUFFER_PERCENT', 1, { max: 50 }),
     maxDailyLossPct: r.percent('MAX_DAILY_LOSS_PERCENT', 1, { min: 0.01 }),
     maxMonthlyDrawdownPct: r.percent('MAX_MONTHLY_DRAWDOWN_PERCENT', 3, { min: 0.01 }),
+    exitOnDailyLossLimit: r.bool('EXIT_ON_DAILY_LOSS_LIMIT', false),
+    exitOnMonthlyDrawdownLimit: r.bool('EXIT_ON_MONTHLY_DRAWDOWN_LIMIT', false),
     emergencyStop: r.bool('EMERGENCY_STOP', false),
+    brokerStopEnabled: r.bool('BROKER_STOP_ENABLED', true),
+    brokerStopBufferPct: r.percent('BROKER_STOP_BUFFER_PERCENT', 0.5, { max: 20 }),
+    brokerStopMinStepPct: r.percent('BROKER_STOP_MIN_STEP_PERCENT', 0.5, { max: 20 }),
+    brokerStopTick: r.number('BROKER_STOP_TICK', 0.05, { min: 0.01, max: 10 }),
+    dataOutageAlertSeconds: r.number('DATA_OUTAGE_ALERT_SECONDS', 60, { min: 10, max: 3600, integer: true }),
     buyWindowStart: r.time('BUY_WINDOW_START', '09:30'),
     buyWindowEnd: r.time('BUY_WINDOW_END', '11:00'),
     indicatorExitTime: r.time('INDICATOR_EXIT_TIME', '09:20'),
@@ -188,7 +209,8 @@ export function describeConfig(c: StrategyConfig) {
     `trailing=${c.trailingEnabled ? `on at +${pct(c.trailingActivationPct)}, ${pct(c.trailingDistancePct)} below high` : 'off'}`,
     `maxHold=${c.maxHoldingDays}d cooldown=${c.reentryCooldownDays}d`,
     `alloc<=${pct(c.maxAllocationPct)} risk<=${pct(c.maxRiskPerTradePct)}`,
-    `dailyLoss<=${pct(c.maxDailyLossPct)} monthlyDD<=${pct(c.maxMonthlyDrawdownPct)}`,
+    `dailyLoss<=${pct(c.maxDailyLossPct)}${c.exitOnDailyLossLimit ? ' (exits)' : ''} monthlyDD<=${pct(c.maxMonthlyDrawdownPct)}${c.exitOnMonthlyDrawdownLimit ? ' (exits)' : ''}`,
+    `brokerStop=${c.mode !== 'LIVE' ? 'n/a (paper)' : c.brokerStopEnabled ? `GTT ${pct(c.brokerStopBufferPct)} below engine stop` : 'OFF'}`,
     `buyWindow=${c.buyWindowStart}-${c.buyWindowEnd} IST`,
     `slippage=${pct(c.slippagePct)}`,
   ].join(' | ');

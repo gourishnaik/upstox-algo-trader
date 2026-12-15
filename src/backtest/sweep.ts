@@ -2,13 +2,13 @@
  * Parameter sweep with an in-sample / out-of-sample split, to choose exit rules without
  * curve-fitting the whole history.
  *
- *   npm run backtest:sweep -- [--split 2016-01-01] [--capital 100000] [--top 15]
+ *   npm run backtest:sweep -- [--split 2016-01-01] [--capital 100000] [--top 15] [--grid '{"KEY":["a","b"]}'] [--sort is|none] [--json out.json]
  *
  * Each combination is run on the in-sample period (before --split) and, separately, on the
  * out-of-sample period (from --split; earlier candles are still used to warm up the EMAs).
  * Rank by in-sample Sharpe only; the out-of-sample columns show whether the edge held up.
  */
-import { existsSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { loadConfig } from '../config';
 import { istDate } from '../core/calendar';
@@ -47,16 +47,21 @@ function main() {
     const cfg = loadConfig({ ...process.env, MAX_POSITION_ALLOCATION_PERCENT: '100', MAX_RISK_PER_TRADE_PERCENT: '10', MAX_MONTHLY_DRAWDOWN_PERCENT: '100', MAX_DAILY_LOSS_PERCENT: '100', ...params });
     const ins = runBacktest(etf, index, cfg, { initialCapital: capital, to: inSampleTo }).metrics;
     const oos = runBacktest(etf, index, cfg, { initialCapital: capital, from: split }).metrics;
-    return { params, ins, oos };
+    const full = runBacktest(etf, index, cfg, { initialCapital: capital }).metrics;
+    return { params, ins, oos, full };
   });
-  rows.sort((a, b) => b.ins.sharpe - a.ins.sharpe);
+  if (arg('sort', 'is') === 'is') rows.sort((a, b) => b.ins.sharpe - a.ins.sharpe);
   const f = (x: number, d = 2) => (Number.isFinite(x) ? x.toFixed(d) : '∞').padStart(7);
-  console.log(`${rows.length} combinations · in-sample ..${inSampleTo} · out-of-sample ${split}.. · capital ${capital} · full allocation\n`);
-  console.log('rank | params'.padEnd(92) + '| IS: CAGR  Sharpe     PF   MaxDD trades | OOS: CAGR  Sharpe     PF   MaxDD trades');
+  const short = (k: string) => k.replace(/_PERCENT|_DAYS/g, '').replace('TRAILING_', 'T_').replace('PROFIT_TARGET', 'TGT').replace('STOP_LOSS', 'SL').replace('MAX_HOLDING', 'HOLD').replace('ENTRY_MODE', 'ENTRY').replace('MAX_POSITION_ALLOCATION', 'ALLOC').replace('MAX_RISK_PER_TRADE', 'RISK').replace('EXIT_ON_DAILY_LOSS_LIMIT', 'EXIT_DAY').replace('EXIT_ON_MONTHLY_DRAWDOWN_LIMIT', 'EXIT_MONTH');
+  const width = Math.max(30, ...rows.map(r => Object.entries(r.params).map(([k, v]) => `${short(k)}=${v}`).join(' ').length)) + 2;
+  console.log(`${rows.length} combinations · in-sample ..${inSampleTo} · out-of-sample ${split}.. · capital ${capital}\n`);
+  console.log('rank | ' + 'params'.padEnd(width) + '|    IS: CAGR  Sharpe   MaxDD | OOS: CAGR  Sharpe   MaxDD trades | full: CAGR   MaxDD worstTrd worstDay gapStops worstGap');
   rows.slice(0, top).forEach((r, i) => {
-    const p = Object.entries(r.params).map(([k, v]) => `${k.replace(/_PERCENT|_DAYS/g, '').replace('TRAILING_', 'T_').replace('PROFIT_TARGET', 'TGT').replace('STOP_LOSS', 'SL').replace('MAX_HOLDING', 'HOLD').replace('ENTRY_MODE', 'ENTRY')}=${v}`).join(' ');
-    console.log(`${String(i + 1).padStart(4)} | ${p.padEnd(85)}| ${f(r.ins.cagrPct)} ${f(r.ins.sharpe)} ${f(r.ins.profitFactor)} ${f(r.ins.maxDrawdownPct)} ${String(r.ins.trades).padStart(6)} | ${f(r.oos.cagrPct)} ${f(r.oos.sharpe)} ${f(r.oos.profitFactor)} ${f(r.oos.maxDrawdownPct)} ${String(r.oos.trades).padStart(6)}`);
+    const p = Object.entries(r.params).map(([k, v]) => `${short(k)}=${v}`).join(' ');
+    console.log(`${String(i + 1).padStart(4)} | ${p.padEnd(width)}| ${f(r.ins.cagrPct)} ${f(r.ins.sharpe)} ${f(r.ins.maxDrawdownPct)} | ${f(r.oos.cagrPct)} ${f(r.oos.sharpe)} ${f(r.oos.maxDrawdownPct)} ${String(r.oos.trades).padStart(6)} | ${f(r.full.cagrPct)} ${f(r.full.maxDrawdownPct)} ${f(r.full.worstTradePctOfEquity)}  ${f(r.full.worstDayPct)}  ${String(r.full.gapStopExits).padStart(7)}  ${f(r.full.worstGapBeyondStopPct)}`);
   });
+  const json = arg('json', '');
+  if (json) writeFileSync(json, JSON.stringify(rows.map(r => ({ params: r.params, inSample: r.ins, outOfSample: r.oos, full: r.full }))));
   const positiveOos = rows.slice(0, top).filter(r => r.oos.cagrPct > 0).length;
   console.log(`\n${positiveOos}/${Math.min(top, rows.length)} of the top in-sample combinations were profitable out of sample.`);
 }

@@ -35,6 +35,18 @@ function buyAndHold(etf: Candle[], from: string, to: string, capital: number) {
   return { curve, metrics: { finalEquity: final, netProfit: final - capital, cagrPct: (Math.pow(final / capital, 1 / years) - 1) * 100, maxDrawdownPct: dd * 100, sharpe: (mean / sd) * Math.sqrt(252) } };
 }
 
+/** Safety alternatives to the configured rules, each changing one thing, to show the trade-offs. */
+export const VARIANTS: { label: string; note: string; env: Record<string, string> }[] = [
+  { label: 'Configured rules', note: 'as in .env', env: {} },
+  { label: 'Position 75% of capital', note: 'lower exposure', env: { MAX_POSITION_ALLOCATION_PERCENT: '75' } },
+  { label: 'Position 50% of capital', note: 'lower exposure', env: { MAX_POSITION_ALLOCATION_PERCENT: '50' } },
+  { label: 'Position 25% of capital', note: 'original sizing', env: { MAX_POSITION_ALLOCATION_PERCENT: '25' } },
+  { label: 'Trailing stop 10%', note: 'tighter trail', env: { TRAILING_SL_PERCENT: '10' } },
+  { label: 'Trailing stop 15%', note: 'looser trail', env: { TRAILING_SL_PERCENT: '15' } },
+  { label: 'Loss limits only block buys', note: 'no loss-limit exits', env: { EXIT_ON_DAILY_LOSS_LIMIT: 'false', EXIT_ON_MONTHLY_DRAWDOWN_LIMIT: 'false' } },
+  { label: 'Sell at a 2% daily loss', note: 'tight daily exit', env: { EXIT_ON_DAILY_LOSS_LIMIT: 'true', MAX_DAILY_LOSS_PERCENT: '2' } },
+];
+
 const pick = (r: BacktestResult) => {
   const m = r.metrics;
   return { startDate: m.startDate, endDate: m.endDate, finalEquity: m.finalEquity, netProfit: m.netProfit, cagrPct: m.cagrPct, maxDrawdownPct: m.maxDrawdownPct, sharpe: m.sharpe, profitFactor: Number.isFinite(m.profitFactor) ? m.profitFactor : null, winRatePct: m.winRatePct, trades: m.trades, maxConsecutiveLosses: m.maxConsecutiveLosses, exposurePct: m.exposurePct, totalCharges: m.totalCharges, averageSessionsHeld: m.averageSessionsHeld, exitReasons: m.exitReasons };
@@ -79,7 +91,7 @@ function main() {
   const capital = Number(arg('capital', '10000'));
   const full = run(current, capital, {}), orig = run(original, capital, {});
   const bh = buyAndHold(etf, full.metrics.startDate!, full.metrics.endDate!, capital);
-  const report = {
+  const report: Record<string, unknown> = {
     generatedAt: new Date().toISOString(), symbol: current.symbol, split, capital,
     data: { etfCandles: etf.length, from: etf[0].timestamp.slice(0, 10), to: etf[etf.length - 1].timestamp.slice(0, 10), adjustedBars: full.adjustedBars },
     rules: { strategy: current, original },
@@ -88,6 +100,12 @@ function main() {
     yearly: { strategy: yearly(full.equity, capital), buyAndHold: yearly(bh.curve, capital) },
     trades: full.trades.map(t => ({ signalDate: t.signalDate, entryDate: t.entryDate, exitDate: t.exitDate, quantity: t.quantity, entryPrice: +t.entryPrice.toFixed(2), exitPrice: +t.exitPrice.toFixed(2), exitReason: t.exitReason, sessionsHeld: t.sessionsHeld, charges: +t.charges.toFixed(2), netPnl: +t.netPnl.toFixed(2), returnPct: +(t.returnPct * 100).toFixed(2), gapExit: t.gapExit })),
   };
+  const variants = VARIANTS.map(v => {
+    const cfg = loadConfig({ ...process.env, ...v.env });
+    const brief = (p: { from?: string; to?: string }) => { const m = run(cfg, capital, p).metrics; return { cagrPct: m.cagrPct, maxDrawdownPct: m.maxDrawdownPct, sharpe: m.sharpe, trades: m.trades, worstDayPct: m.worstDayPct, worstTradePctOfEquity: m.worstTradePctOfEquity, gapStopExits: m.gapStopExits, worstGapBeyondStopPct: m.worstGapBeyondStopPct, finalEquity: m.finalEquity }; };
+    return { label: v.label, note: v.note, env: v.env, full: brief({}), inSample: brief(periods.inSample), outOfSample: brief(periods.outOfSample) };
+  });
+  report.variants = variants;
   const out = arg('out', join('data', 'reports', 'compare.json'));
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(report));

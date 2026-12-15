@@ -70,6 +70,42 @@ describe('backtest fills', () => {
   });
 });
 
+describe('loss limits that close the position', () => {
+  const wide = { EMA_FAST: '2', EMA_SLOW: '4', EMA_TREND: '6', HISTORICAL_CANDLES: '50', SLIPPAGE_PERCENT: '0', REENTRY_COOLDOWN_DAYS: '0', STOP_LOSS_PERCENT: '20', MAX_RISK_PER_TRADE_PERCENT: '10', MAX_DAILY_LOSS_PERCENT: '1', PROFIT_TARGET_ENABLED: 'false', TRAILING_SL_ENABLED: 'false' };
+  const fall = [{ open: 10.6, high: 10.6, low: 10.6, close: 10.6 }, { open: 10.5, high: 10.5, low: 10.0, close: 10.1 }];
+
+  it('only blocks buys by default, so a 20% stop rides out a 1% equity loss', () => {
+    const { etf, index } = scenario(fall);
+    const r = runBacktest(etf, index, loadConfig(wide), { initialCapital: 100000 });
+    expect(r.trades[0].exitReason).toBe('END_OF_DATA');
+  });
+
+  it('sells where equity reaches the daily loss limit when EXIT_ON_DAILY_LOSS_LIMIT is on', () => {
+    const { etf, index } = scenario(fall);
+    const r = runBacktest(etf, index, loadConfig({ ...wide, EXIT_ON_DAILY_LOSS_LIMIT: 'true' }), { initialCapital: 100000 });
+    const t = r.trades[0];
+    expect(t.exitReason).toBe('DAILY_LOSS_LIMIT');
+    expect(t.gapExit).toBe(false);
+    // The level is where cash + units x price equals the day-start equity less 1%.
+    const entryDay = r.equity[r.equity.length - 2];
+    expect(t.stopLevelAtExit).toBeCloseTo((entryDay.equity * 0.99 - entryDay.cash) / t.quantity, 6);
+    expect(t.exitPrice).toBeCloseTo(t.stopLevelAtExit!, 6);
+    expect(t.exitPrice).toBeGreaterThan(10.1);
+    expect(t.exitPrice).toBeLessThan(10.5);
+  });
+
+  it('fills a gap through the loss limit at the open and reports how far beyond it filled', () => {
+    const { etf, index } = scenario([fall[0], { open: 10.0, high: 10.1, low: 9.9, close: 10.0 }]);
+    const r = runBacktest(etf, index, loadConfig({ ...wide, EXIT_ON_DAILY_LOSS_LIMIT: 'true' }), { initialCapital: 100000 });
+    const t = r.trades[0];
+    expect(t).toMatchObject({ exitReason: 'DAILY_LOSS_LIMIT', gapExit: true });
+    expect(t.exitPrice).toBeCloseTo(10.0);
+    expect(r.metrics.gapStopExits).toBe(1);
+    expect(r.metrics.worstGapBeyondStopPct).toBeCloseTo(((t.stopLevelAtExit! - 10.0) / t.stopLevelAtExit!) * 100);
+    expect(r.metrics.worstDayPct).toBeLessThan(-1);
+  });
+});
+
 describe('metrics', () => {
   it('computes win rate, profit factor, drawdown and consecutive losses', () => {
     const equity = [{ date: '2024-01-01', equity: 100, inPosition: true }, { date: '2024-06-30', equity: 120, inPosition: false }, { date: '2024-12-31', equity: 90, inPosition: false }, { date: '2025-12-31', equity: 110, inPosition: true }];

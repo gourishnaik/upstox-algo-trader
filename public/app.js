@@ -33,6 +33,16 @@ function levelBar(p,price){
   return `<div class="level-bar">${marks.map(([cls,x,label])=>`<i class="${cls}" style="left:${at(x)}"><b>${escapeHtml(label)}</b></i>`).join('')}</div>`;
 }
 
+/** Live mode: the GTT stop resting at Upstox as a backstop for outages. */
+function brokerStopRow(p,d){
+  const b=p.brokerStop,c=d.config;
+  if(d.mode!=='LIVE')return['Broker stop','Paper mode','engine stop only'];
+  if(!c.brokerStopEnabled)return['Broker stop','Off','BROKER_STOP_ENABLED=false','negative'];
+  if(!b)return['Broker stop','Pending','placed after the fill','negative'];
+  if(b.status==='ACTIVE')return['Broker stop',fm(b.triggerPrice),`GTT ${b.gttId} · ${fn(c.brokerStopBufferPct)}% below the engine stop${b.lastError?` · last error: ${b.lastError}`:''}`];
+  return['Broker stop',b.status,b.lastError||'',b.status==='FAILED'?'negative':''];
+}
+
 function renderStatus(d){
   state.status=d;
   const c=d.config,connected=d.authenticated,p=d.position,stopped=d.portfolio.emergencyStop||!d.gate.allowed&&d.gate.reasons.some(r=>r.startsWith('Emergency'));
@@ -48,6 +58,9 @@ function renderStatus(d){
   $('resumeButton').hidden=!d.portfolio.emergencyStop;
   $('exitButton').hidden=!p||!connected;
   $('lastUpdated').textContent=`Live · engine updated ${clock()}${d.market.etf?` · ${c.symbol} ${fn(price)} · Nifty ${fn(d.market.index?.price)}`:''}`;
+  const m=d.monitoring||{},blind=p&&m.alert;
+  $('outage').hidden=!blind;
+  if(blind)$('outage').innerHTML=`<strong>No usable price for ${fn(Math.round(m.blindSeconds))} s.</strong> The engine cannot check its stop at ${fn(p.effectiveStop)}. ${escapeHtml(m.protection||'')}`;
 
   const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0;
   $('metrics').innerHTML=[
@@ -71,6 +84,7 @@ function renderStatus(d){
       ['Highest since entry',fm(p.highestPrice),pct((p.highestPrice/p.entryPrice-1)*100)],
       ['Unrealised P&L',`<span class="${tone(unreal)}">${fm(unreal)}</span>`,pct((last/p.entryPrice-1)*100)],
       ['Planned risk',fm(p.plannedRisk),`entry charges ${fm(p.entryCharges)}`],
+      brokerStopRow(p,d),
     ]);
   }else $('position').innerHTML=empty(d.portfolio.lastExitDate?`Flat since ${d.portfolio.lastExitDate}.`:'No position yet.');
 
@@ -96,7 +110,8 @@ function renderStatus(d){
     <p><b>Size</b> ≤ ${fn(c.maxAllocationPct)}% of equity and ≤ ${fn(c.maxRiskPerTradePct)}% of equity at risk; cash only, no leverage; one position at a time.</p>
     <p><b>Protect</b> stop ${fn(c.stopLossPct)}% below the fill, ${c.profitTargetEnabled?`target ${fn(c.profitTargetPct)}% above`:'no fixed target'}; ${c.trailingEnabled?`trailing from +${fn(c.trailingActivationPct)}%, ${fn(c.trailingDistancePct)}% below the high, only ever moving up`:'trailing off'}.</p>
     <p><b>Exit</b> on stop, trailing stop, target, EMA ${c.emaFast}/${c.emaSlow} cross down (checked from ${escapeHtml(c.indicatorExitTime)}), or after ${c.maxHoldingDays} sessions.</p>
-    <p><b>Re-enter</b> only on a fresh signal after ${c.reentryCooldownDays} trading days. <b>Halt</b> new buys at ${fn(c.maxDailyLossPct)}% daily loss or ${fn(c.maxMonthlyDrawdownPct)}% monthly drawdown.</p>`;
+    <p><b>Re-enter</b> only on a fresh signal after ${c.reentryCooldownDays} trading days. <b>Halt</b> new buys at ${fn(c.maxDailyLossPct)}% daily loss${c.exitOnDailyLossLimit?' (and sell)':''} or ${fn(c.maxMonthlyDrawdownPct)}% monthly drawdown${c.exitOnMonthlyDrawdownLimit?' (and sell)':''}.</p>
+    <p><b>Backstop</b> ${d.mode==='LIVE'?(c.brokerStopEnabled?`a GTT stop at Upstox ${fn(c.brokerStopBufferPct)}% below the engine stop, raised as the stop trails`:'broker-side stop OFF'):'paper mode: engine stop only'}.</p>`;
 
   $('trades').innerHTML=renderTable(d.closedPositions,[
     {label:'Trade',render:x=>`<div class="instrument"><b>${escapeHtml(x.symbol)} × ${fn(x.entryQuantity)}</b><small>${escapeHtml(x.entryDate)} → ${escapeHtml(x.exitDate)}</small></div>`},
@@ -179,7 +194,9 @@ async function post(url,body,button,done){
 $('stopButton').addEventListener('click',e=>{
   const reason=prompt('Emergency stop: new purchases will be blocked until you resume. Protective exits keep running.\n\nReason:','Stopped from dashboard');
   if(reason===null)return;
-  post('/api/controls/emergency-stop',{reason},e.currentTarget,'Emergency stop active: no new purchases');
+  const p=state.status?.position;
+  const flatten=!!p&&confirm(`Also SELL the open position (${p.quantity} ${p.symbol}) at market now?\n\nOK = emergency exit: stop and sell everything\nCancel = only block new purchases`);
+  post('/api/controls/emergency-stop',{reason,flatten},e.currentTarget,flatten?'Emergency exit: buys blocked, sell order sent':'Emergency stop active: no new purchases');
 });
 $('resumeButton').addEventListener('click',e=>post('/api/controls/resume',{},e.currentTarget,'Entries resumed'));
 $('exitButton').addEventListener('click',e=>{if(confirm('Sell the whole position at market now?'))post('/api/controls/exit-position',{},e.currentTarget,'Exit order sent')});

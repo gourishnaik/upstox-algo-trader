@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { hostname } from 'os';
 import { join } from 'path';
+import { BrokerStopService } from './broker-stop.service';
 import { describeConfig, loadConfig, ORDER_TAG_PREFIX } from './config';
 import { istDate, istTime, isTradingDay } from './core/calendar';
 import { ExecutionService, isFinal } from './execution.service';
@@ -28,7 +29,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   private completed = new Set<string>();
   private lastHeartbeat = 0;
   private lastWait = '';
-  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private strategy: StrategyService, private risk: RiskService, private execution: ExecutionService) {}
+  constructor(private store: StoreService, private upstox: UpstoxService, private marketData: MarketDataService, private strategy: StrategyService, private risk: RiskService, private execution: ExecutionService, private brokerStop: BrokerStopService) {}
 
   private get lockPath() { return join(this.store.dataDir, 'scheduler.lock'); }
 
@@ -92,7 +93,14 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     try {
       this.heartbeatLock();
       const cfg = loadConfig(), date = istDate(now), time = istTime(now);
-      if (!this.upstox.token()) { this.waitLog('Waiting for Upstox login (/api/auth/login); positions are NOT being monitored'); return; }
+      if (!this.upstox.token()) {
+        const p = this.risk.openPosition(), inHours = time >= cfg.marketOpen && time < cfg.marketClose;
+        if (p && inHours) {
+          this.waitLog(`Upstox is not connected while holding ${p.quantity} ${p.symbol}: the engine cannot see prices or sell. ${this.strategy.protectionText()} Reconnect at /api/auth/login`, 'ERROR');
+          this.strategy.noteBlind('Upstox not connected', now);
+        } else this.waitLog('Waiting for Upstox login (/api/auth/login); positions are NOT being monitored');
+        return;
+      }
       if (!this.marketData.etfKey()) await this.once(`${date}:instruments`, () => this.marketData.refreshInstruments());
       if (!this.store.get().holidaysUpdatedAt || this.store.get().holidaysUpdatedAt!.slice(0, 10) < date) {
         if (!(await this.step(`${date}:holidays`, () => this.marketData.refreshHolidays())) && !this.store.get().marketHolidays) this.waitLog('Holiday calendar unavailable; using weekends only');
@@ -121,7 +129,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     } finally { this.busy = false; }
   }
 
-  private waitLog(message: string) { if (this.lastWait !== message) { this.lastWait = message; this.store.log('INFO', 'scheduler', message); } }
+  private waitLog(message: string, level: 'INFO' | 'ERROR' = 'INFO') { if (this.lastWait !== message) { this.lastWait = message; this.store.log(level, 'scheduler', message); } }
 
   /** Every 15 minutes in market hours: one line with price, position, stop and equity. */
   private heartbeat(now: Date) {
@@ -172,6 +180,12 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       const adopted = this.execution.adoptBrokerOrder(broker);
       this.strategy.applyFill(adopted);
     }
+
+    // A broker stop that fired while the engine was away: book its sell before checking holdings.
+    if (this.store.book().positions.find(isManaged)?.brokerStop?.gttId) {
+      await this.strategy.bookBrokerStopSell().catch(error => this.store.log('ERROR', 'reconcile', `Broker stop check failed: ${(error as Error).message}`));
+    }
+    await this.brokerStop.cleanupClosed();
 
     const position = this.store.book().positions.find(isManaged);
     if (position) {
