@@ -4,5 +4,5 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
 import { AppModule } from './app.module';
 
-async function bootstrap(){const app=await NestFactory.create<NestExpressApplication>(AppModule);app.enableCors();app.useStaticAssets(join(process.cwd(),'public'));await app.listen(Number(process.env.PORT||4300));console.log(`CLTF dashboard: http://localhost:${process.env.PORT||4300}`);}
+async function bootstrap(){const app=await NestFactory.create<NestExpressApplication>(AppModule);app.enableCors();app.useStaticAssets(join(process.cwd(),'public'));await app.listen(Number(process.env.PORT||4300));console.log(`Momentum ETF dashboard: http://localhost:${process.env.PORT||4300}`);}
 bootstrap();

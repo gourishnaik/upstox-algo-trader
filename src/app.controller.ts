@@ -1,20 +1,35 @@
-import { Body, Controller, Get, Post, Query, Redirect } from '@nestjs/common';
+import { Body, Controller, Get, MessageEvent, Post, Query, Redirect, Sse } from '@nestjs/common';
+import { Observable, auditTime, catchError, from, interval, map, merge, of, share, startWith, switchMap, timer } from 'rxjs';
 import { randomBytes } from 'crypto';
 import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
-import { StrategyService } from './strategy.service';
 import { UpstoxService } from './upstox.service';
+import { MarketDataService } from './market-data.service';
 import { STRATEGY } from './config';
 
 @Controller('api')
 export class AppController {
-  constructor(private store:StoreService,private upstox:UpstoxService,private strategy:StrategyService,private risk:RiskService){}
-  @Get('status') status(){const gate=this.risk.gate(true,!!this.upstox.token());const s=this.store.get();return {mode:this.upstox.mode(),authenticated:!!this.upstox.token(),limits:{maxOpenPositions:STRATEGY.maxPositions,maxNewTradesPerDay:STRATEGY.maxNewTradesPerDay,stopLossPercent:STRATEGY.stopPct*100,profitTargetPercent:STRATEGY.targetPct*100},gate,portfolio:s.portfolio,signals:s.signals,positions:s.positions,orders:s.orders,logs:s.logs.slice(0,100)};}
+  /** Broker portfolio polled every 30 s while any dashboard is open, shared across open tabs. */
+  private readonly portfolio$:Observable<MessageEvent>;
+  constructor(private store:StoreService,private upstox:UpstoxService,private marketData:MarketDataService,private risk:RiskService){
+    this.portfolio$=timer(0,30000).pipe(switchMap(()=>from(this.portfolio()).pipe(catchError(error=>of({holdings:[],mutualFunds:[],errors:[(error as Error).message],updatedAt:new Date().toISOString()})))),map(data=>({type:'portfolio',data})),share());
+  }
+  /**
+   * Live dashboard stream (server-sent events). Status is pushed whenever engine state changes,
+   * batched to at most two per second, and re-sent every 15 s so the session state stays current.
+   */
+  @Sse('events') events():Observable<MessageEvent>{
+    const status$=merge(this.store.changes.pipe(auditTime(500)),interval(15000)).pipe(startWith(undefined),map(()=>({type:'status',data:this.status()})));
+    return merge(status$,this.portfolio$);
+  }
+  @Get('status') status(){
+    const authenticated=!!this.upstox.token(),gate=this.risk.gate(authenticated),s=this.store.get(),key=this.marketData.etfKey();
+    return {mode:this.upstox.mode(),authenticated,
+      strategy:{etfSymbol:STRATEGY.etfSymbol,instrumentKey:key,lastPrice:s.lastPrices?.[key],buyWindow:`${STRATEGY.buyWindowStart}–${STRATEGY.buyWindowEnd} IST`,cashBufferPercent:STRATEGY.cashBufferPct*100,lastBuyDate:s.portfolio.lastBuyDate},
+      gate,portfolio:s.portfolio,positions:s.positions,orders:s.orders,logs:s.logs.slice(0,100)};
+  }
   @Get('auth/login') @Redirect() login(){const state=randomBytes(24).toString('hex');this.store.update(s=>s.oauthState=state);return {url:this.upstox.authUrl(state)};}
   @Get('auth/callback') @Redirect('/') async callback(@Query('code')code:string,@Query('state')state:string){if(!code||state!==this.store.get().oauthState)throw new Error('Invalid OAuth callback state');await this.upstox.exchangeCode(code);this.store.update(s=>{s.portfolio.disabled=false;delete s.portfolio.disableReason;});this.store.log('Upstox authentication completed; entries resumed');return {url:'/'};}
-  @Post('scan') scan(@Body()b:{instruments:Record<string,string>}){return this.strategy.scan(b.instruments||{});}
-  @Post('execute') execute(@Body()b:{prices:Record<string,number>}){return this.strategy.executePending(b.prices||{});}
-  @Post('monitor') monitor(@Body()b:{prices:Record<string,number>}){return this.strategy.monitor(b.prices||{});}
   @Post('controls/pause') pause(@Body()b:{reason?:string}){return this.store.update(s=>{s.portfolio.disabled=true;s.portfolio.disableReason=b.reason||'Stopped from dashboard';});}
   @Get('broker/reconcile') async reconcile(){return Promise.all([this.upstox.holdings(),this.upstox.orders(),this.upstox.funds()]).then(([holdings,orders,funds])=>({holdings,orders,funds}));}
   @Get('broker/portfolio') async portfolio(){

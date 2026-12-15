@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#08110f">
-  <title>CLTF · Upstox Algo</title>
+  <title>Momentum ETF · Upstox Algo</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -12,12 +12,13 @@
   <div class="ambient ambient-two"></div>
 
   <header class="topbar">
-    <a class="brand" href="/" aria-label="CLTF dashboard home">
-      <span class="brand-mark">C</span>
-      <span><b>CLTF</b><small>Upstox Algo</small></span>
+    <a class="brand" href="/" aria-label="Momentum ETF dashboard home">
+      <span class="brand-mark">M</span>
+      <span><b>Momentum ETF</b><small>Upstox Algo</small></span>
     </a>
     <div class="top-status">
       <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
+      <span id="liveBadge" class="live-badge"><i></i>Connecting</span>
       <span id="mode" class="mode-badge">Loading</span>
     </div>
   </header>
@@ -28,11 +29,10 @@
         <span class="eyebrow">System command center</span>
         <h1 id="gate">Loading system status…</h1>
         <p id="auth" class="supporting">Connecting to the local trading engine.</p>
-        <p id="lastUpdated" class="timestamp">Not refreshed yet</p>
+        <p id="lastUpdated" class="timestamp">Waiting for live data</p>
       </div>
       <div class="actions">
         <a id="connect" class="button button-primary" href="/api/auth/login">Connect Upstox</a>
-        <button id="refreshButton" class="button" type="button">Refresh data</button>
         <button id="stopButton" class="button button-danger" type="button" data-control="pause">Stop entries</button>
       </div>
     </section>
@@ -63,8 +63,8 @@
 
     <section id="strategyView" class="view-panel" hidden>
       <div class="two-column">
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Live strategy</span><h2>Open positions</h2></div><span id="positionCount" class="count-badge">0</span></div><div id="positions" class="table-wrap"></div></article>
-        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Ranked opportunities</span><h2>Pending signals</h2></div><span id="signalCount" class="count-badge">0</span></div><div id="signals" class="table-wrap"></div></article>
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">Strategy holding</span><h2 id="holdingTitle">Momentum ETF</h2></div><span id="positionCount" class="count-badge">0</span></div><div id="positions" class="table-wrap"></div></article>
+        <article class="panel"><div class="panel-heading"><div><span class="eyebrow">How it invests</span><h2>Strategy rules</h2></div></div><div id="rules" class="rules"></div></article>
       </div>
     </section>
 
@@ -76,7 +76,7 @@
     </section>
   </main>
 
-  <footer><span>CLTF V1</span><span>Real orders require the live confirmation safety lock.</span></footer>
+  <footer><span>Momentum ETF accumulation</span><span>Real orders require the live confirmation safety lock.</span></footer>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
 </body>

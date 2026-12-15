@@ -1,38 +1,60 @@
 import { Injectable } from '@nestjs/common';
-import { STRATEGY, trailingStopLevels } from './config';
-import { calculateIndicators, ema } from './indicators';
-import { Candle, NIFTY_50, Position, SECTORS, Signal } from './domain';
+import { ORDER_TAG_PREFIX, STRATEGY } from './config';
+import { OrderRecord } from './domain';
 import { MarketDataService } from './market-data.service';
 import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { UpstoxService } from './upstox.service';
 
+const inr=(value:number)=>`₹${value.toLocaleString('en-IN',{maximumFractionDigits:2})}`;
+
 @Injectable()
 export class StrategyService {
   constructor(private store:StoreService,private upstox:UpstoxService,private risk:RiskService,private marketData:MarketDataService){}
-  qualifies(c:Candle[],nifty:Candle[],alreadyHeld=false){
-    if(c.length<STRATEGY.minCandles||nifty.length<STRATEGY.minCandles)return {ok:false,reason:'Insufficient candles'};
-    const i=calculateIndicators(c,{fast:STRATEGY.emaFast,slow:STRATEGY.emaSlow,trend:STRATEGY.emaTrend,rsiPeriod:STRATEGY.rsiPeriod,volumePeriod:STRATEGY.volumePeriod,atrPeriod:STRATEGY.atrPeriod,returnLookback:STRATEGY.returnLookback}), last=c.at(-1)!,nc=nifty.map(x=>x.close),ne=ema(nc,STRATEGY.emaTrend).at(-1)!;
-    const checks:[boolean,string][]=[[nifty.at(-1)!.close>ne,'Nifty below trend EMA'],[last.close>i.ema200,'Below trend EMA'],[last.close>i.ema20,'Below fast EMA'],[i.previousEma20<=i.previousEma50&&i.ema20>i.ema50,'No fresh bullish crossover'],[i.rsi14>=STRATEGY.rsiMin&&i.rsi14<=STRATEGY.rsiMax,'RSI outside configured range'],[last.volume>=i.volumeSma20*STRATEGY.volumeMultiplier,'Volume below configured multiplier'],[i.atr14/last.close<=STRATEGY.maxAtrPct,'ATR above configured maximum'],[!alreadyHeld,'Already held']];
-    const failed=checks.find(x=>!x[0]); return {ok:!failed,reason:failed?.[1],indicators:i};
+
+  /** Whole ETF units that idle cash can buy after the safety buffer and estimated charges. */
+  quantity(price:number,cash:number){
+    if(!(price>0)||!(cash>0))return 0;
+    return Math.max(0,Math.floor(cash*(1-STRATEGY.cashBufferPct)/(price*(1+STRATEGY.estimatedCostRate))));
   }
-  async scan(instruments:Record<string,string>=this.marketData.instruments()){
-    const now=new Date(),to=this.istDate(now),from=this.istDate(new Date(now.getTime()-800*86400000)),nifty=this.completed(await this.upstox.candles(process.env.NIFTY_INSTRUMENT_KEY||'NSE_INDEX|Nifty 50',from,to),now),signalDate=nifty.at(-1)?.timestamp.slice(0,10);if(!signalDate)throw new Error('No completed Nifty candle');
-    const held=new Set(this.store.get().positions.filter(p=>p.status==='OPEN').map(p=>p.symbol)),found:Signal[]=[];
-    for(const symbol of NIFTY_50){const key=instruments[symbol];if(!key)continue;try{const cooldown=this.store.get().portfolio.cooldowns[symbol];if(cooldown&&new Date(cooldown)>now)continue;const candles=this.completed(await this.upstox.candles(key,from,to),now),q=this.qualifies(candles,nifty,held.has(symbol));if(q.ok&&q.indicators)found.push({id:crypto.randomUUID(),symbol,instrumentKey:key,signalDate,signalClose:candles.at(-1)!.close,rank:0,status:'PENDING',indicators:q.indicators});}catch(e){this.store.log(`Scan ${symbol}: ${(e as Error).message}`,'WARN');}}
-    found.sort((a,b)=>(a.indicators.atr14/a.signalClose)-(b.indicators.atr14/b.signalClose)||b.indicators.return20-a.indicators.return20||a.symbol.localeCompare(b.symbol)).forEach((x,i)=>x.rank=i+1); this.store.update(s=>{s.signals=s.signals.filter(x=>x.signalDate!==signalDate);s.signals.push(...found);}); this.store.log(`Scan completed for ${signalDate}: ${found.length} signal(s)`); return found;
+
+  /**
+   * Invests idle strategy cash in the ETF. At most one attempt per trading day: the attempt is
+   * saved before the order goes out, so a rejected or failed order is not retried until tomorrow.
+   */
+  async invest(date:string){
+    const gate=this.risk.gate(!!this.upstox.token());
+    if(!gate.allowed){this.store.log(`ETF buy skipped: ${gate.reasons.join(' · ')}`,'WARN');return {bought:0,reasons:gate.reasons};}
+    if(this.store.get().portfolio.lastBuyDate===date)return {bought:0,reasons:['Already attempted today']};
+    const symbol=STRATEGY.etfSymbol,key=this.marketData.etfKey();
+    if(!key)throw new Error(`No instrument key for ${symbol}; instrument refresh has not run`);
+    const price=(await this.upstox.prices([key]))[key];
+    if(!price)throw new Error(`No live price for ${symbol}`);
+    const cash=await this.upstox.availableCash(),quantity=this.quantity(price,cash);
+    this.store.update(s=>{s.portfolio.lastBuyDate=date;});
+    if(quantity<1){this.store.log(`Nothing to invest: idle cash ${inr(cash)} buys no ${symbol} unit at ${inr(price)}`);return {bought:0,reasons:['Not enough idle cash']};}
+    const order=await this.upstox.placeOrder({instrumentKey:key,symbol,side:'BUY',quantity,price,reason:'ETF_ACCUMULATE',tag:`${ORDER_TAG_PREFIX}B-${date.replaceAll('-','')}`});
+    this.recordBuy(order,date);
+    this.store.log(`Bought ${order.filledQuantity} ${symbol} at ${inr(order.executedPrice!)}`);
+    return {bought:order.filledQuantity!};
   }
-  async executePending(openPrices:Record<string,number>){
-    const gate=this.risk.gate(true,!!this.upstox.token()); if(!gate.allowed)return {executed:0,reasons:gate.reasons}; let availableCash=await this.upstox.availableCash(),executed=0;const remainingTrades=Math.max(0,STRATEGY.maxNewTradesPerDay-this.store.get().portfolio.newTradesToday);
-    for(const signal of this.store.get().signals.filter(x=>x.status==='PENDING').sort((a,b)=>a.rank-b.rank)){
-      if(executed>=remainingTrades||this.store.get().positions.filter(x=>x.status==='OPEN').length>=STRATEGY.maxPositions)break;const sector=SECTORS[signal.symbol]||'UNCLASSIFIED',sectorCount=this.store.get().positions.filter(x=>x.status==='OPEN'&&x.sector===sector).length;if(sectorCount>=STRATEGY.maxStocksPerSector){signal.status='SKIPPED';signal.reason='Sector position limit reached';continue;}const price=openPrices[signal.instrumentKey];if(!price){signal.status='SKIPPED';signal.reason='Opening price unavailable';continue;}if(Math.abs(price/signal.signalClose-1)>STRATEGY.maxEntryGap){signal.status='SKIPPED';signal.reason='Opening gap exceeds configured maximum';continue;}const qty=this.risk.quantity(price,availableCash);if(qty<1){signal.status='SKIPPED';signal.reason='Risk-sized quantity is zero or stock is unaffordable';continue;}
-      const order=await this.upstox.placeOrder({instrumentKey:signal.instrumentKey,symbol:signal.symbol,side:'BUY',quantity:qty,price,reason:'CLTF_ENTRY',tag:`CLTF-${signal.id.slice(0,8)}`}); const fillPrice=order.executedPrice!,fillQuantity=order.filledQuantity!;const p:Position={id:crypto.randomUUID(),symbol:signal.symbol,instrumentKey:signal.instrumentKey,quantity:fillQuantity,originalQuantity:fillQuantity,entryPrice:fillPrice,entryReferencePrice:price,entryDate:new Date().toISOString(),entryCharges:order.charges||0,exitCharges:0,totalSlippage:order.slippage||0,grossPnl:0,netPnl:-(order.charges||0),highestPrice:fillPrice,stopLoss:fillPrice*(1-STRATEGY.stopPct),target:fillPrice*(1+STRATEGY.targetPct),sector,status:'OPEN'};this.store.update(s=>{s.positions.push(p);s.portfolio.cash=Math.max(0,s.portfolio.cash-fillPrice*fillQuantity-(order.charges||0));s.portfolio.newTradesToday++;});availableCash=Math.max(0,availableCash-fillPrice*fillQuantity-(order.charges||0));signal.status='EXECUTED';executed++;
-    } this.store.update(()=>{});return {executed};
+
+  /** Adds a filled buy to the single ETF position at a quantity-weighted average price. */
+  recordBuy(order:OrderRecord,date:string){
+    const filled=order.filledQuantity||0,fillPrice=order.executedPrice||order.price;
+    if(filled<=0)return;
+    this.store.update(s=>{
+      const position=s.positions.find(x=>x.status==='OPEN'&&x.instrumentKey===order.instrumentKey);
+      if(position){
+        position.entryPrice=(position.entryPrice*position.quantity+fillPrice*filled)/(position.quantity+filled);
+        position.quantity+=filled;
+        position.entryCharges=(position.entryCharges||0)+(order.charges||0);
+        position.totalSlippage=(position.totalSlippage||0)+(order.slippage||0);
+        position.lastBuyDate=date;
+      }else{
+        s.positions.push({id:crypto.randomUUID(),symbol:order.symbol,instrumentKey:order.instrumentKey,quantity:filled,entryPrice:fillPrice,entryDate:new Date().toISOString(),lastBuyDate:date,entryCharges:order.charges||0,totalSlippage:order.slippage||0,status:'OPEN'});
+      }
+      s.portfolio.cash=Math.max(0,s.portfolio.cash-fillPrice*filled-(order.charges||0));
+    });
   }
-  async monitor(prices:Record<string,number>){let exited=0;const exits:{position:Position;price:number;reason:string}[]=[];this.store.update(s=>{for(const p of s.positions.filter(x=>x.status==='OPEN')){const price=prices[p.instrumentKey];if(!price)continue;p.highestPrice=Math.max(p.highestPrice||p.entryPrice,price);const gain=p.highestPrice/p.entryPrice-1;let candidate=p.entryPrice*(1-STRATEGY.stopPct);for(const level of trailingStopLevels())if(gain>=level.trigger)candidate=Math.max(candidate,p.entryPrice*(1+level.stop));p.stopLoss=Math.max(p.stopLoss,candidate);const reason=price>=p.target?'TARGET':price<=p.stopLoss?'TRAILING_STOP':undefined;if(reason)exits.push({position:p,price,reason});}});for(const item of exits){await this.exit(item.position,item.price,item.reason);exited++;}return {exited};}
-  async exit(p:Position,price:number,reason:string){const requested=p.quantity,order=await this.upstox.placeOrder({instrumentKey:p.instrumentKey,symbol:p.symbol,side:'SELL',quantity:requested,price,reason,tag:`CLTF-X-${p.id.slice(0,7)}-${requested}`}),fillPrice=order.executedPrice!,filled=Math.min(requested,order.filledQuantity||0);this.store.update(s=>{p.quantity-=filled;p.exitCharges=(p.exitCharges||0)+(order.charges||0);p.totalSlippage=(p.totalSlippage||0)+(order.slippage||0);p.grossPnl=(p.grossPnl||0)+(fillPrice-p.entryPrice)*filled;p.netPnl=(p.grossPnl||0)-(p.entryCharges||0)-(p.exitCharges||0);const limit=s.portfolio.configuredCapital||10000;s.portfolio.cash=Math.min(limit,s.portfolio.cash+fillPrice*filled-(order.charges||0));if(p.quantity<=0){p.quantity=0;p.status='CLOSED';p.exitPrice=fillPrice;p.exitDate=new Date().toISOString();p.exitReason=reason;delete p.pendingExitReason;delete p.pendingExitDate;s.portfolio.consecutiveLosses=(p.netPnl||0)<0?s.portfolio.consecutiveLosses+1:0;if(reason==='TRAILING_STOP'||reason==='STOP_LOSS')s.portfolio.cooldowns[p.symbol]=new Date(Date.now()+STRATEGY.reentryCooldownDays*86400000).toISOString();}});}
-  async evaluateDailyExits(){const now=new Date(),to=this.istDate(now),from=this.istDate(new Date(now.getTime()-500*86400000)),nifty=this.completed(await this.upstox.candles(process.env.NIFTY_INSTRUMENT_KEY||'NSE_INDEX|Nifty 50',from,to),now),niftyIndicators=calculateIndicators(nifty,{fast:STRATEGY.emaFast,slow:STRATEGY.emaSlow,trend:STRATEGY.emaTrend,rsiPeriod:STRATEGY.rsiPeriod,volumePeriod:STRATEGY.volumePeriod,atrPeriod:STRATEGY.atrPeriod,returnLookback:STRATEGY.returnLookback}),marketExit=nifty.at(-1)!.close<niftyIndicators.ema200;let queued=0;for(const p of this.store.get().positions.filter(x=>x.status==='OPEN'&&!x.pendingExitReason)){const candles=this.completed(await this.upstox.candles(p.instrumentKey,from,to),now),indicators=calculateIndicators(candles,{fast:STRATEGY.emaFast,slow:STRATEGY.emaSlow,trend:STRATEGY.emaTrend,rsiPeriod:STRATEGY.rsiPeriod,volumePeriod:STRATEGY.volumePeriod,atrPeriod:STRATEGY.atrPeriod,returnLookback:STRATEGY.returnLookback}),holdingDays=candles.filter(x=>new Date(x.timestamp)>=new Date(p.entryDate)).length,reason=marketExit?'NIFTY_BELOW_EMA200':candles.at(-1)!.close<indicators.ema50?'CLOSE_BELOW_EMA50':holdingDays>=STRATEGY.maxHoldingTradingDays?'MAX_HOLDING_PERIOD':undefined;if(reason){this.store.update(()=>{p.pendingExitReason=reason;p.pendingExitDate=nifty.at(-1)!.timestamp.slice(0,10);});queued++;}}return {queued,marketExit};}
-  async executePendingExits(prices:Record<string,number>){let exited=0;for(const p of this.store.get().positions.filter(x=>x.status==='OPEN'&&x.pendingExitReason)){const price=prices[p.instrumentKey];if(!price)continue;await this.exit(p,price,p.pendingExitReason!);exited++;}return {exited};}
-  private completed(candles:Candle[],now=new Date()){const today=this.istDate(now),time=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',hour12:false}).format(now);return candles.filter(x=>{const date=x.timestamp.slice(0,10);return date<today||(date===today&&time>='15:31');});}
-  private istDate(date:Date){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);}
 }

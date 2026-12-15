@@ -1,19 +1,22 @@
 import { Injectable } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
+import { Subject } from 'rxjs';
 import { AppState } from './domain';
 
 @Injectable()
 export class StoreService {
   private readonly path = join(process.cwd(), 'data', 'state.json');
   private state: AppState;
+  /** Emits after every saved change; the dashboard stream listens to it. */
+  readonly changes = new Subject<void>();
   constructor() {
     const setting = process.env.TRADING_MODE === 'LIVE' ? process.env.LIVE_CAPITAL_LIMIT : process.env.PAPER_INITIAL_BALANCE;
     const parsedCapital = Number(setting);
     const capital = Number.isFinite(parsedCapital) && parsedCapital > 0 ? parsedCapital : 10000;
     this.state = existsSync(this.path) ? JSON.parse(readFileSync(this.path, 'utf8')) : {
-      signals: [], positions: [], orders: [], logs: [],
-      portfolio: { cash: capital, peakEquity: capital, previousDayEquity: capital, configuredCapital: capital, consecutiveLosses: 0, disabled: false, newTradesToday: 0, cooldowns: {} },
+      positions: [], orders: [], logs: [],
+      portfolio: { cash: capital, peakEquity: capital, previousDayEquity: capital, configuredCapital: capital, disabled: false },
     };
     this.syncConfiguredCapital(capital);
   }
@@ -42,5 +45,5 @@ export class StoreService {
     portfolio.configuredCapital=capital;
     this.save();
   }
-  private save() { mkdirSync(dirname(this.path), {recursive:true}); const temp=`${this.path}.tmp`; writeFileSync(temp, JSON.stringify(this.state,null,2)); renameSync(temp,this.path); }
+  private save() { mkdirSync(dirname(this.path), {recursive:true}); const temp=`${this.path}.tmp`; writeFileSync(temp, JSON.stringify(this.state,null,2)); renameSync(temp,this.path); this.changes.next(); }
 }

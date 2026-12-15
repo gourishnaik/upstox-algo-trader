@@ -1,8 +1,8 @@
 {
-  "name": "upstox-cltf-trader",
+  "name": "upstox-momentum-etf-trader",
   "version": "1.0.0",
   "private": true,
-  "description": "Conservative Large-Cap Trend Following algo for Upstox",
+  "description": "Nifty200 Momentum 30 ETF accumulation for Upstox",
   "scripts": {
     "build": "nest build",
     "start": "nest start",

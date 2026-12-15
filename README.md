@@ -1,11 +1,38 @@
-# Upstox CLTF Algo Trader
+# Upstox Momentum ETF Trader
 
-NestJS implementation of a Conservative Large-Cap Trend Following strategy.
-It includes Upstox OAuth, market-data adapters, risk gates, paper/live order
-adapters, persistent state, and a local operator dashboard.
+NestJS app that accumulates an ETF tracking the NSE **Nifty200 Momentum 30**
+index through Upstox. It includes Upstox OAuth, paper/live order adapters,
+broker reconciliation, persistent state, and a live operator dashboard.
 
-> This is trading software, not a promise of returns. Backtest and paper-trade
-> it before risking money. The current implementation is not production-ready.
+> This is trading software, not a promise of returns. The index's published
+> track record is a backtest from 2005 plus live data since its 2020 launch;
+> past returns do not guarantee future ones, and momentum has deep drawdowns
+> (about −32% from September 2024 to April 2025).
+
+## Strategy
+
+The Nifty200 Momentum 30 index holds the 30 Nifty 200 stocks with the highest
+volatility-adjusted 6- and 12-month returns and rebalances every June and
+December. NSE Indices publishes its methodology and backtest. Buying an ETF that
+tracks it gets that exact portfolio for any amount of money, with the
+rebalancing done inside the fund.
+
+The engine:
+
+- Buys the ETF set in `ETF_SYMBOL` (default `MOM30IETF`) once per trading day,
+  between `ETF_BUY_WINDOW_START` and `ETF_BUY_WINDOW_END` IST (10:00–11:00),
+  with all idle strategy cash, keeping `ETF_CASH_BUFFER_PERCENT` back for
+  charges. Each day gets one attempt; a rejected order is not retried until the
+  next day.
+- Never sells. There is no stop-loss, target, drawdown halt or daily-loss halt.
+  The dashboard's Stop button pauses new buys; connecting Upstox again resumes
+  them.
+- Adds money when you raise `LIVE_CAPITAL_LIMIT` (or `PAPER_INITIAL_BALANCE`):
+  the difference becomes idle cash and is invested at the next buy window.
+
+Keep the strategy's ETF separate from any units of the same ETF you hold
+yourself. Reconciliation only lowers the strategy's units if the broker holds
+fewer than the strategy has booked.
 
 ## Start the project on Windows
 
@@ -21,7 +48,7 @@ npm run build
 npm run start:dev
 ```
 
-When the terminal prints `CLTF dashboard: http://localhost:4300`, open:
+When the terminal prints `Momentum ETF dashboard: http://localhost:4300`, open:
 
 - Dashboard: <http://localhost:4300>
 - API status: <http://localhost:4300/api/status>
@@ -60,15 +87,11 @@ UPSTOX_REDIRECT_URI=http://localhost:4300/api/auth/callback
 
 PAPER_INITIAL_BALANCE=100000
 LIVE_CAPITAL_LIMIT=100000
-MAX_OPEN_POSITIONS=5
-STOP_LOSS_PERCENT=1.5
-PROFIT_TARGET_PERCENT=3
-MAX_NEW_TRADES_PER_DAY=2
+ETF_SYMBOL=MOM30IETF
 TRADING_MODE=PAPER
 
 LIVE_TRADING_CONFIRMATION=
 AUTO_START=false
-NIFTY_INSTRUMENT_KEY=NSE_INDEX|Nifty 50
 ```
 
 The code reads `PAPER_INITIAL_BALANCE` and `LIVE_CAPITAL_LIMIT`.
@@ -177,44 +200,33 @@ npm run start:prod # Run an existing build from dist/
 
 ## Operator APIs
 
-- `GET /api/status` — dashboard state and risk gate
+- `GET /api/status` — dashboard state and buy gate
+- `GET /api/events` — live dashboard stream (server-sent events): `status` on
+  every engine change, `portfolio` every 30 seconds
 - `GET /api/auth/login` — start Upstox OAuth
 - `GET /api/auth/callback` — OAuth callback used by Upstox
-- `POST /api/scan` — scan supplied instrument keys
-- `POST /api/execute` — execute pending signals
-- `POST /api/monitor` — evaluate stops and targets
 - `GET /api/broker/reconcile` — read holdings, orders, and funds
-- `POST /api/controls/pause` — stop new entries (connecting Upstox again resumes them)
+- `POST /api/controls/pause` — stop new buys (connecting Upstox again resumes them)
 
 ## Automated workflow
 
-With `AUTO_START=true`, the scheduler refreshes the Upstox NSE instrument
-master and NSE holidays before the session. It
-reconciles broker orders, executes queued entries and daily exits after 09:30,
-polls live prices every 15 seconds during market hours, and runs completed-daily-
-candle scans after 16:00 IST.
+With `AUTO_START=true`, the scheduler finds the ETF's instrument key in the
+official Upstox NSE instrument master and loads NSE holidays before the
+session. It reconciles broker orders and holdings at the open, inside the buy
+window and after the close, and books any fill that arrived after an order was
+recorded. During market hours it polls the ETF's last price every 15 seconds to
+value the holding.
 
-Daily exits include stock close below EMA50, Nifty 50 close below EMA200, and
-30 completed trading sessions. Intraday exits include the configured stop and
-target. All daily signals are queued for the next session rather than executed
-from an incomplete candle.
+## Dashboard
 
-The intraday stop is monotonic and persisted. Its default ladder is: initial
-−1.5%, then −0.5% after a 1% gain, break-even after 1.5%, +1% after 2%, and
-+1.5% after 2.5%. All triggers and stop levels are configurable with the
-`TSL_TRIGGER_*_PERCENT` and `TSL_STOP_*_PERCENT` environment variables. At +3%
-the target sends a market sell immediately. Positions retain the highest price,
-broker-estimated charges, adverse slippage, gross P&L and net P&L based on actual
-fills. `TRANSACTION_CHARGE_FALLBACK_PERCENT` is used if charge lookup fails.
-
-The application downloads the official Upstox NSE JSON instrument master.
+The dashboard keeps a live connection to `/api/events` and updates as soon as
+the engine changes; there is no refresh button. The badge in the top bar shows
+**Live**, or **Reconnecting** while the browser re-establishes a dropped
+connection.
 
 ## Remaining operational requirements
 
-Before unattended live use, validate the current Nifty constituent/sector list,
-CNC sell authorization (TPIN or DDPI), and exchange permissions
-from the deployment network. Protect the operator APIs, encrypt
-secrets, run only one scheduler instance, and backtest charges, corporate
-actions and realistic slippage. REST polling is used for live prices; a decoded
-Market Data Feed V3 stream with stale-tick detection is preferable for stronger
-production monitoring.
+Before unattended live use, check that the chosen ETF has enough daily traded
+volume, and that its market price stays close to its published iNAV during the
+buy window. Protect the operator APIs, encrypt secrets, and run only one
+scheduler instance.
