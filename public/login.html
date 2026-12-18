@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <title>Log in · Upstox Algo</title>
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    .login{max-width:360px;margin:14vh auto 0;padding:28px;background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+    .login h1{font-size:20px;margin:0 0 18px}
+    .login label{display:block;font-size:13px;margin-bottom:6px}
+    .login input{width:100%;box-sizing:border-box;padding:11px 12px;font:inherit;border:1px solid var(--line);border-radius:10px}
+    .login button{width:100%;margin-top:14px}
+    .login .error{color:var(--red);font-size:13px;margin:12px 0 0}
+  </style>
+</head>
+<body>
+  <form class="login" method="post" action="/api/session">
+    <h1>Trading dashboard</h1>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button class="button button-primary" type="submit">Log in</button>
+    <p class="error" id="error" role="alert" hidden></p>
+  </form>
+  <script>
+    const text={password:'That password is not right. It is DASHBOARD_PASSWORD in your .env file.',wait:'Too many wrong attempts. Try again in 15 minutes.'}[new URLSearchParams(location.search).get('error')];
+    if(text){const e=document.getElementById('error');e.textContent=text;e.hidden=false}
+  </script>
+</body>
+</html>

@@ -5,7 +5,7 @@ export type Side = 'BUY' | 'SELL';
 
 export interface Candle { timestamp: string; open: number; high: number; low: number; close: number; volume: number; }
 
-export type ExitReason = 'STOP_LOSS' | 'BREAKEVEN_STOP' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT' | 'BROKER_STOP' | 'MANUAL_EXIT' | 'EMERGENCY_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA' | 'CONTRACT_ROLL';
+export type ExitReason = 'STOP_LOSS' | 'BREAKEVEN_STOP' | 'TRAILING_STOP' | 'PROFIT_TARGET' | 'EMA_CROSS_DOWN' | 'MAX_HOLDING_PERIOD' | 'DAILY_LOSS_LIMIT' | 'MONTHLY_DRAWDOWN_LIMIT' | 'BROKER_STOP' | 'MANUAL_EXIT' | 'EMERGENCY_EXIT' | 'BROKER_RECONCILIATION' | 'END_OF_DATA' | 'CONTRACT_ROLL' | 'STRATEGY_OFF';
 
 /**
  * Stop-loss order resting at the broker (Upstox GTT), live mode only. It is a backstop for

@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { AlertService } from './alert.service';
 import { AppController } from './app.controller';
 import { BacktestService } from './backtest.service';
+import { BackupService } from './backup.service';
 import { BrokerStopService } from './broker-stop.service';
 import { ExecutionService } from './execution.service';
 import { MarketDataService } from './market-data.service';
@@ -20,7 +22,7 @@ import { UpstoxService } from './upstox.service';
   imports: [ConfigModule.forRoot({ isGlobal: true })],
   controllers: [AppController, MomentumController],
   providers: [
-    StoreService, BacktestService, UpstoxService, MarketDataService, RiskService, ExecutionService, BrokerStopService, StrategyService, SchedulerService,
+    StoreService, AlertService, BackupService, BacktestService, UpstoxService, MarketDataService, RiskService, ExecutionService, BrokerStopService, StrategyService, SchedulerService,
     MomentumStore, MomentumMarketService, MomentumEngine, MomentumScheduler,
   ],
 })

@@ -19,7 +19,7 @@ import { argument } from './download';
 
 const readTri = (path: string): Candle[] => readFileSync(path, 'utf8').trim().split('\n').slice(1).map(l => l.split(',')).map(([d, v]) => ({ timestamp: d, open: +v, high: +v, low: +v, close: +v, volume: 0 }));
 const BASELINE = { STRATEGY: 'NIFTY500_MOMENTUM' };
-const FREE = { MOMENTUM_BROKERAGE_PER_ORDER: '0', MOMENTUM_STT_BUY_PERCENT: '0', MOMENTUM_STT_SELL_PERCENT: '0', MOMENTUM_EXCHANGE_TXN_PERCENT: '0', MOMENTUM_SEBI_FEE_PERCENT: '0', MOMENTUM_STAMP_DUTY_BUY_PERCENT: '0', MOMENTUM_DP_CHARGE_PER_SELL: '0', SLIPPAGE_PERCENT: '0' };
+const FREE = { MOMENTUM_BROKERAGE_PER_ORDER: '0', MOMENTUM_STT_BUY_PERCENT: '0', MOMENTUM_STT_SELL_PERCENT: '0', MOMENTUM_EXCHANGE_TXN_PERCENT: '0', MOMENTUM_SEBI_FEE_PERCENT: '0', MOMENTUM_STAMP_DUTY_BUY_PERCENT: '0', MOMENTUM_DP_CHARGE_PER_SELL: '0', MOMENTUM_SLIPPAGE_PERCENT: '0' };
 
 export function summarise(run: BacktestRun, benchmark: Candle[]) {
   const index = new Map(run.equity.map((p, i) => [p.date, i]));
@@ -61,9 +61,9 @@ function main() {
     return row;
   };
   console.log('\n=== Optional protections, one at a time (values from the specification; baseline unchanged) ===');
-  const protections = [compare('Baseline', {}), compare('Stop-loss 15%', { STOP_LOSS_ENABLED: 'true' }), compare('Trailing stop 20%', { TRAILING_STOP_ENABLED: 'true' }), compare('Portfolio protection 15% drawdown', { PORTFOLIO_PROTECTION_ENABLED: 'true' }), compare('Take profit 50%', { TAKE_PROFIT_ENABLED: 'true' }), compare('Stop-loss + trailing + portfolio protection', { STOP_LOSS_ENABLED: 'true', TRAILING_STOP_ENABLED: 'true', PORTFOLIO_PROTECTION_ENABLED: 'true' })];
+  const protections = [compare('Baseline', {}), compare('Stop-loss 15%', { MOMENTUM_STOP_LOSS_ENABLED: 'true' }), compare('Trailing stop 20%', { MOMENTUM_TRAILING_STOP_ENABLED: 'true' }), compare('Portfolio protection 15% drawdown', { MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' }), compare('Take profit 50%', { MOMENTUM_TAKE_PROFIT_ENABLED: 'true' }), compare('Stop-loss + trailing + portfolio protection', { MOMENTUM_STOP_LOSS_ENABLED: 'true', MOMENTUM_TRAILING_STOP_ENABLED: 'true', MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' })];
   console.log('\n=== Robustness ===');
-  const robustness = [compare('No charges, no slippage', FREE), compare('Slippage 0.25% per side', { SLIPPAGE_PERCENT: '0.25' }), compare('Slippage 0.50% per side', { SLIPPAGE_PERCENT: '0.5' }), compare('Capital ₹10,00,000', { INITIAL_CAPITAL: '1000000' }), compare('Disputed constituents all included', {}, 'include'), compare('Disputed constituents all excluded', {}, 'exclude')];
+  const robustness = [compare('No charges, no slippage', FREE), compare('Slippage 0.25% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.25' }), compare('Slippage 0.50% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.5' }), compare('Capital ₹10,00,000', { MOMENTUM_INITIAL_CAPITAL: '1000000' }), compare('Disputed constituents all included', {}, 'include'), compare('Disputed constituents all excluded', {}, 'exclude')];
   // Same rules, first purchase on each of 24 other dates: how much of the result is the start date?
   const starts = Array.from({ length: 24 }, (_, i) => addDays(ten, i * 30)).map(from => { const s = test(from); return { from: s.from, cagrPct: s.cagrPct, benchmarkCagrPct: s.benchmark.cagrPct, maxDrawdownPct: s.maxDrawdownPct }; });
   const sorted = starts.map(s => s.cagrPct).sort((a, b) => a - b);

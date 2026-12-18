@@ -23,7 +23,7 @@ function renderTable(rows,columns,emptyMessage='Nothing here yet.'){
 }
 function showToast(message,isError=false){const t=$('toast');t.textContent=message;t.className=`toast show${isError?' error':''}`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.className='toast',3600)}
 function metric(label,value,context,color='var(--mint)'){return `<article class="metric" style="--metric-color:${color}"><div class="metric-label"><span>${escapeHtml(label)}</span></div><strong class="metric-value">${value}</strong><p class="metric-context">${escapeHtml(context)}</p></article>`}
-async function request(url,options){const r=await fetch(url,options);const body=await r.json();if(!r.ok)throw new Error(Array.isArray(body.message)?body.message.join(', '):body.message||'Request failed');return body}
+async function request(url,options){const r=await fetch(url,options);if(r.status===401){location.href='/login.html';throw new Error('login needed')}const body=await r.json();if(!r.ok)throw new Error(Array.isArray(body.message)?body.message.join(', '):body.message||'Request failed');return body}
 
 /** Horizontal scale from stop to target with price and high markers. */
 function levelBar(p,price){

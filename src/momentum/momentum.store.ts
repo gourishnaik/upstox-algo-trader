@@ -20,10 +20,14 @@ export interface EquityPoint { date: string; equity: number; cash: number; drawd
 /** Official prices as they were published, to notice when a split or bonus rewrites history. */
 export interface PriceReference { date: string; open?: number; close?: number; }
 export interface MomentumState {
-  schemaVersion: 1; createdAt: string; ledger: Ledger;
+  schemaVersion: 2; createdAt: string; ledger: Ledger;
   plan?: Plan; executed: string[];
   /** Scheduled date of the last executed plan; undefined until the initial deployment. */
   lastSignal?: string; lastTradeDate?: string;
+  /** Session for which the virtual orders were ready, with a login, before the open. Only then do they fill at the opening price. */
+  armed?: string;
+  /** Set by the operator or after an accounting fault: no virtual order is executed until it is cleared. */
+  halt?: { since: string; reason: string };
   /** First attempt to trade on `date`: decides how long to wait for quotes and whether the opening price applies. */
   attempt?: { date: string; at: string };
   ranking?: StoredRanking; decisions: Decision[]; equity: EquityPoint[]; peakEquity: number;
@@ -35,7 +39,7 @@ export interface MomentumState {
 }
 
 export const emptyMomentumState = (capital: number, now = new Date()): MomentumState => ({
-  schemaVersion: 1, createdAt: now.toISOString(), ledger: newLedger(capital), executed: [], decisions: [], equity: [], peakEquity: capital,
+  schemaVersion: 2, createdAt: now.toISOString(), ledger: newLedger(capital), executed: [], decisions: [], equity: [], peakEquity: capital,
   instruments: {}, names: {}, references: {}, gaps: {}, corporateActions: [], holidays: [],
 });
 
@@ -74,12 +78,14 @@ export class MomentumStore {
   }
   /** Another process may have written the file while this one was waiting for the lock. */
   reload() { if (this.state) this.state = this.load(this.state.ledger.initialCapital); }
-  log(level: 'INFO' | 'TRADE' | 'WARN' | 'ERROR', message: string, data?: unknown) { this.main.log(level, 'momentum', message, data); }
+  log(level: 'INFO' | 'TRADE' | 'WARN' | 'ERROR', message: string, category = 'momentum') { this.main.log(level, category, message); }
 
   private load(capital: number): MomentumState {
     if (!existsSync(this.path)) return emptyMomentumState(capital);
     const raw = JSON.parse(readFileSync(this.path, 'utf8'));
-    if (raw.schemaVersion !== 1 || !raw.ledger || !Array.isArray(raw.ledger.holdings) || !Number.isFinite(raw.ledger.cash)) throw new Error('not a momentum state file');
+    // Version 1 ranked without demergers and rights: rank again, keep the portfolio exactly as it is.
+    if (raw.schemaVersion === 1) { raw.schemaVersion = 2; delete raw.ranking; if (raw.plan?.status === 'PENDING') delete raw.plan; }
+    if (raw.schemaVersion !== 2 || !raw.ledger || !Array.isArray(raw.ledger.holdings) || !Number.isFinite(raw.ledger.cash)) throw new Error('not a momentum state file');
     return raw;
   }
   private persist(state: MomentumState) {

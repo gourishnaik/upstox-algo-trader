@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { loadConfig, ORDER_TAG_PREFIX } from './config';
+import { ChargesConfig, loadConfig, ORDER_TAG_PREFIX } from './config';
 import { estimateCharges } from './core/charges';
 import { OrderRecord, OrderStatus, Side } from './domain';
 import { StoreService } from './store.service';
@@ -8,6 +8,9 @@ import { BrokerError, UpstoxService } from './upstox.service';
 
 export const TERMINAL: OrderStatus[] = ['COMPLETE', 'REJECTED', 'CANCELLED', 'FAILED'];
 const isActive = (o: OrderRecord) => !TERMINAL.includes(o.status);
+
+/** For a futures position left behind after its strategy and its settings were removed. */
+const MCX_FUTURES_CHARGES: ChargesConfig = { brokeragePerOrder: 30, brokerageMaxPct: 1, sttBuyPct: 0, sttSellPct: 0.0001, exchangeTxnPct: 0.000021, sebiFeePct: 0.000001, stampDutyBuyPct: 0.00002, gstPct: 0.18, dpChargePerSell: 0 };
 
 export class DuplicateOrderError extends Error {}
 
@@ -77,7 +80,7 @@ export class ExecutionService {
       const price = o.side === 'BUY' ? o.price * (1 + cfg.slippagePct) : o.price * (1 - cfg.slippagePct);
       o.executedPrice = price;
       o.filledQuantity = o.quantity;
-      o.charges = estimateCharges(o.side, price, o.quantity, cfg.charges).total;
+      o.charges = estimateCharges(o.side, price, o.quantity, o.instrumentKey.startsWith('MCX_FO|') && cfg.exchange !== 'MCX' ? MCX_FUTURES_CHARGES : cfg.charges).total;
       o.slippage = Math.abs(price - o.price) * o.quantity;
       o.status = 'COMPLETE';
     });

@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'path';
 import { Subject } from 'rxjs';
 import { configuredCapital, TradingMode } from './config';
+import { MA_TREND, strategyActive } from './momentum/momentum.config';
 import { AppState, Book, LogEntry, LogLevel, PortfolioState } from './domain';
 
 const LEVEL_RANK: Record<LogLevel, number> = { DEBUG: 10, INFO: 20, TRADE: 25, WARN: 30, ERROR: 40 };
@@ -25,10 +26,13 @@ export class StoreService {
   private state: AppState;
   /** Emits after every saved change; the dashboard stream listens to it. */
   readonly changes = new Subject<void>();
+  /** Every log line, whatever LOG_LEVEL is, for the alerts. */
+  readonly entries = new Subject<LogEntry>();
 
   constructor() {
     this.state = this.load();
-    this.syncCapital();
+    // The book belongs to the MA trend strategy: while that is off, its capital setting is not needed and changes nothing.
+    if (strategyActive(MA_TREND)) this.syncCapital();
   }
 
   get(): AppState { return this.state; }
@@ -37,7 +41,7 @@ export class StoreService {
   /** The book of the active trading mode, created on first use. */
   book(mode: TradingMode = this.mode()): Book {
     let book = this.state.books[mode];
-    if (!book) { book = emptyBook(configuredCapital()); this.state.books[mode] = book; this.save(); }
+    if (!book) { book = emptyBook(strategyActive(MA_TREND) ? configuredCapital() : 0); this.state.books[mode] = book; this.save(); }
     return book;
   }
 
@@ -50,8 +54,9 @@ export class StoreService {
    */
   log(level: LogLevel, category: string, message: string, data?: unknown) {
     const minimum = LEVEL_RANK[(process.env.LOG_LEVEL || 'INFO').toUpperCase() as LogLevel] ?? LEVEL_RANK.INFO;
-    if (LEVEL_RANK[level] < minimum) return;
     const entry: LogEntry = { time: new Date().toISOString(), level, category, message, mode: this.mode(), ...(data === undefined ? {} : { data }) };
+    // Alerts do not depend on how much is written to the log.
+    if (LEVEL_RANK[level] < minimum) { this.entries.next(entry); return; }
     const line = `${entry.time} ${level.padEnd(5)} [${this.mode()}] [${category}] ${message}${data === undefined ? '' : ' ' + JSON.stringify(data)}`;
     (level === 'ERROR' ? console.error : level === 'WARN' ? console.warn : console.log)(line);
     try {
@@ -60,6 +65,7 @@ export class StoreService {
       appendFileSync(join(dir, `${entry.time.slice(0, 10)}.jsonl`), JSON.stringify(entry) + '\n');
     } catch (error) { console.error(`Log file write failed: ${(error as Error).message}`); }
     if (level !== 'DEBUG') this.update(s => { s.logs.unshift(entry); if (s.logs.length > MAX_STATE_LOGS) s.logs.length = MAX_STATE_LOGS; });
+    this.entries.next(entry);
   }
 
   private load(): AppState {

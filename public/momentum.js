@@ -68,14 +68,16 @@ function renderStatus(d){
   const p=d.plan?.status==='PENDING'?d.plan:null;
   $('next').textContent=p?`Ready to trade on the ranking of ${day(p.signalDate)}: ${p.selected.map(s=>s.symbol).join(', ')}`:d.next?`${d.lastSignal?'':'The first virtual purchases follow at the open after this ranking. '}Next rebalance: ranking after the close of ${day(d.next.signalDate)}, virtual orders at the open of ${day(d.next.executionDate)}${d.next.provisional?' (holidays for that year not published yet)':''}`:'';
   $('updated').textContent=`Updated ${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`;
-  $('notices').innerHTML=d.problems.map(x=>`<p class="notice ${x.fault?'':'info'}">${esc(x.fault?`Problem (${x.step}): ${x.message}. The engine keeps trying.`:`${x.message[0].toUpperCase()}${x.message.slice(1).replace(/\d{4}-\d\d-\d\d/g,day)}${/candle/.test(x.message)?". Upstox usually publishes them overnight.":"."}`)}</p>`).join('');
+  $('logout').hidden=!d.login;const halt=$('halt');halt.hidden=!!d.halt?.byConfig;halt.textContent=d.halt?'Resume execution':'Halt execution';
+  const banners=[d.halt&&`Execution is halted: ${d.halt.reason}. No virtual order is executed.`,d.alerts?.configured&&d.alerts.lastError&&`Phone alerts are failing: ${d.alerts.lastError}.`,d.backup?.error&&`Backups are failing: ${d.backup.error}.`].filter(Boolean).map(x=>`<p class="notice">${esc(x)}</p>`).join('');
+  $('notices').innerHTML=banners+d.problems.map(x=>`<p class="notice ${x.fault?'':'info'}">${esc(x.fault?`Problem (${x.step}): ${x.message}. The engine keeps trying.`:`${x.message[0].toUpperCase()}${x.message.slice(1).replace(/\d{4}-\d\d-\d\d/g,day)}${/candle/.test(x.message)?". Upstox usually publishes them overnight.":"."}`)}</p>`).join('');
 
   const m=d.money,t=d.trades;
   $('metrics').innerHTML=[
     metric('Portfolio value',fm0(m.equity),`Started with ${fm0(m.initialCapital)} · ${pct(m.netProfitPct)}`),
     metric('Available cash',fm0(m.cash),'Uninvested, earns nothing','var(--blue)'),
     metric('Total invested',fm0(m.invested),`Cost of the holdings · now worth ${fm0(m.holdingsValue)}`,'var(--blue)'),
-    metric('Net profit',toned(m.netProfit,fm0(m.netProfit)),`Gross ${fm0(m.grossProfit)} − ${fm0(m.charges)} charges · slippage ${fm0(m.slippage)} is in both`),
+    metric('Net profit',toned(m.netProfit,fm0(m.netProfit)),`Gross ${fm0(m.grossProfit)} − ${fm0(m.charges)} charges · slippage ${fm0(m.slippage)} and dividends ${fm0(m.dividends)} are in both`),
     metric('Realised P&L',toned(m.realizedNet,fm0(m.realizedNet)),'Shares already sold, after charges','var(--mint-strong)'),
     metric('Unrealised P&L',toned(m.unrealized,fm0(m.unrealized)),'Shares still held, before charges','var(--mint-strong)'),
     metric('Maximum drawdown',pct(m.maxDrawdownPct),`Now ${pct(m.drawdownPct)} below the peak`,'var(--amber)'),
@@ -96,6 +98,8 @@ function renderStatus(d){
     {label:'Note',html:h=>h.exitPending?`<span class="pill warn">SELL PENDING</span><small>${esc(h.exitPending.reason)}</small>`:h.warning?`<span class="pill warn">CHECK</span><small>${esc(h.warning)}</small>`:''},
   ],'Nothing is held. The first purchases follow the initial ranking.');
   $('rules').innerHTML=`<p>${d.summary.split(' | ').map(esc).join(' · ')}</p><p><b>Optional protections:</b> ${d.protections.map(x=>`${esc(x.name)} ${x.enabled?`<span class="pill on">ON ${fn(x.valuePct)}%</span>`:'<span class="pill">OFF</span>'}`).join(' ')}</p>`;
+
+  $('rules').insertAdjacentHTML('beforeend',`<p><b>Phone alerts:</b> ${d.alerts?.configured?'on':'off, set ALERT_TELEGRAM_TOKEN and ALERT_TELEGRAM_CHAT_ID in .env'} · <b>Last backup:</b> ${d.backup?.last?esc(new Date(d.backup.last).toLocaleString()):'none yet'}</p>`);
 
   const r=d.ranking;
   $('rankingDate').textContent=r?`Close of ${day(r.signalDate)}`:'Not ranked yet';
@@ -141,7 +145,7 @@ function renderBacktest(){
   lineChart($('curve'),b.curve.map(p=>p.date),[{name:'Strategy',color:'var(--series-strategy)',values:b.curve.map(p=>p.strategy)},{name:'Nifty 500 TRI',color:'var(--series-nifty)',values:b.curve.map(p=>p.nifty500)},{name:'Nifty500 Momentum 50 TRI',color:'var(--series-momentum50)',values:b.curve.map(p=>p.momentum50)}],{height:300});
 }
 
-async function request(url){const r=await fetch(url);if(!r.ok)throw new Error(`HTTP ${r.status}`);return r.json()}
+async function request(url,options){const r=await fetch(url,options);if(r.status===401){location.href='/login.html';throw new Error('login needed')}if(!r.ok)throw new Error(`HTTP ${r.status}`);return r.json()}
 async function refresh(){
   try{renderStatus(await request('/api/momentum/status'))}catch(error){$('notices').innerHTML=`<p class="notice">No answer from the trading app (${esc(error.message)}). Figures may be out of date.</p>`}
 }
@@ -154,6 +158,7 @@ function show(view){
   if(view==='backtest'){if(state.report)renderBacktest();else request('/api/momentum/backtest').then(r=>{state.report=r;renderBacktest()}).catch(e=>{$('backtest').innerHTML=empty(`The report could not be loaded (${e.message}).`)})}
 }
 for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>show(b.dataset.view);
+$('halt').onclick=async()=>{$('halt').disabled=true;try{renderStatus(await request(`/api/momentum/controls/${state.data?.halt?'resume':'halt'}`,{method:'POST'}))}catch(e){$('notices').innerHTML=`<p class="notice">That did not work (${esc(e.message)}).</p>`}finally{$('halt').disabled=false}};
 $('decisionFilter').onchange=()=>state.data&&renderStatus(state.data);
 let resize;addEventListener('resize',()=>{clearTimeout(resize);resize=setTimeout(()=>{state.drawn='';if(state.view==='backtest')renderBacktest();else if(state.data)renderStatus(state.data)},200)});
 const wanted=location.hash.replace('#tab=','');show(['portfolio','ranking','history','backtest'].includes(wanted)?wanted:'portfolio');

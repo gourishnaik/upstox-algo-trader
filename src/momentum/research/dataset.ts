@@ -10,19 +10,13 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { inflateRawSync } from 'zlib';
+import { ActionEffect, isoDate, parseAction, SHARE_SERIES as SERIES } from '../core/corporate-actions';
 import { argument } from './download';
 import { MembershipFile, symbolResolver } from './membership';
 
-export interface CorporateEvent {
+export interface CorporateEvent extends ActionEffect {
   /** Index of the first session trading on the new basis. */
   at: number;
-  kind: 'BONUS' | 'SPLIT' | 'RIGHTS' | 'DEMERGER' | 'DIVIDEND';
-  priceFactor: number;
-  /** Shares held after the event per share held before. */
-  shareRatio: number;
-  /** Cash per share held before the event: dividend, or the value of rights / a demerged business. */
-  cash: number;
-  subject: string;
 }
 export interface DatasetStock { symbol: string; aliases: string[]; open: (number | null)[]; close: (number | null)[]; turnover: (number | null)[]; events: CorporateEvent[]; }
 export interface Dataset { sessions: string[]; stocks: DatasetStock[]; unexplained: { symbol: string; date: string; gapPct: number }[]; }
@@ -37,7 +31,6 @@ export function unzipFirst(zip: Buffer): string {
 }
 
 interface Row { symbol: string; isin: string; series: string; open: number; close: number; turnover: number; }
-const SERIES = ['EQ', 'BE', 'BZ'];
 export function parseBhavcopy(csv: string): Row[] {
   const lines = csv.split(/\r?\n/), head = lines[0].split(',').map(x => x.trim());
   const column = (...names: string[]) => { const i = head.findIndex(h => names.includes(h)); if (i < 0) throw new Error(`Bhavcopy column ${names[0]} missing`); return i; };
@@ -45,38 +38,8 @@ export function parseBhavcopy(csv: string): Row[] {
   return lines.slice(1).map(l => l.split(',')).filter(f => SERIES.includes(f[r]?.trim())).map(f => ({ symbol: f[s].trim(), isin: f[i].trim(), series: f[r].trim(), open: Number(f[o]), close: Number(f[c]), turnover: Number(f[t]) })).filter(x => x.open > 0 && x.close > 0);
 }
 
-/** What one NSE corporate-action subject means, given the last close before and the first open after. */
-export function parseAction(subject: string, face: number, before: number, open: number): Omit<CorporateEvent, 'at'>[] {
-  const text = subject.replace(/\s+/g, ' ').trim(), out: Omit<CorporateEvent, 'at'>[] = [];
-  const bonus = /bonus(?! deben| ncrp| pref)[^0-9]*(\d+)\s*:\s*(\d+)/i.exec(text);
-  if (bonus) { const ratio = (Number(bonus[1]) + Number(bonus[2])) / Number(bonus[2]); out.push({ kind: 'BONUS', priceFactor: 1 / ratio, shareRatio: ratio, cash: 0, subject: text }); }
-  const split = /(?:spli?t|sub-?\s?division|consolidation).*?r[se]\.?\s*([\d.]+).*?to\s*r[se]\.?\s*([\d.]+)/i.exec(text);
-  if (split) { const ratio = parseFloat(split[1]) / parseFloat(split[2]); if (ratio > 0 && ratio !== 1) out.push({ kind: 'SPLIT', priceFactor: 1 / ratio, shareRatio: ratio, cash: 0, subject: text }); }
-  const rights = /rights\s*:?\s*(\d+)\s*:\s*(\d+)(.*)/i.exec(text);
-  if (rights) {
-    const premium = /premium[^0-9]*([\d.]+)/i.exec(rights[3]), issue = premium ? parseFloat(premium[1]) + face : /par/i.test(rights[3]) ? face : undefined;
-    if (issue !== undefined && issue < before) {
-      const a = Number(rights[1]), b = Number(rights[2]), after = (b * before + a * issue) / (a + b);
-      out.push({ kind: 'RIGHTS', priceFactor: after / before, shareRatio: 1, cash: before - after, subject: text });
-    }
-  }
-  // The exchange discovers the post-demerger price in a special pre-open session: the opening price.
-  if (!bonus && !split && !rights && /demerg|sc?heme|arrangement|spin|capital reduction/i.test(text) && open / before < (/demerg|spin/i.test(text) ? 0.97 : 0.9)) out.push({ kind: 'DEMERGER', priceFactor: open / before, shareRatio: 1, cash: before - open, subject: text });
-  if (/div/i.test(text)) {
-    let cash = 0;
-    for (const part of text.split(/[+/&](?=\s*[a-z])|\band\b/i)) if (/div/i.test(part) && !/sub-?\s?div/i.test(part)) for (const m of part.matchAll(/r[se]\.?\s*([\d.]+)/gi)) cash += parseFloat(m[1]) || 0;
-    // A large special dividend is a return of capital: the exchange adjusts prices for it, ordinary dividends not.
-    const special = /special/i.test(text) && cash / before >= 0.05;
-    if (cash > 0 && cash < before) out.push({ kind: 'DIVIDEND', priceFactor: special ? 1 - cash / before : 1, shareRatio: 1, cash, subject: text });
-  }
-  return out;
-}
-
 /** Actions absent from NSE's feed, confirmed from the exchange's own base price on the day. */
 const MISSING_ACTIONS = [{ symbol: 'CCAVENUE', date: '2026-10-19', shareRatio: 0.1, subject: 'Consolidation 10:1 (last close 13.83, exchange base price 138.30)' }];
-
-const ACTION_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const isoDate = (dmy: string) => { const [d, m, y] = dmy.split('-'); return `${y}-${String(ACTION_MONTHS.indexOf(m) + 1).padStart(2, '0')}-${d}`; };
 
 export function buildDataset(dir: string, membership: MembershipFile): Dataset {
   const canonical = symbolResolver(readFileSync(join(dir, 'symbolchange.csv'), 'utf8'));
@@ -106,7 +69,7 @@ export function buildDataset(dir: string, membership: MembershipFile): Dataset {
   for (const f of readdirSync(join(dir, 'ca')).sort()) for (const a of JSON.parse(readFileSync(join(dir, 'ca', f), 'utf8'))) {
     if (!SERIES.includes(a.series)) continue;
     const stock = wanted.get(company(a.symbol)) ?? wanted.get(find(`I:${a.isin}`)); if (!stock) continue;
-    const ex = isoDate(a.exDate), key = `${stock.symbol}|${ex}|${a.subject.trim()}`; if (seen.has(key)) continue; seen.add(key);
+    const ex = isoDate(a.exDate)!, key = `${stock.symbol}|${ex}|${a.subject.trim()}`; if (seen.has(key)) continue; seen.add(key);
     let at = sessions.findIndex(s => s >= ex); while (at >= 0 && at < sessions.length && !stock.open[at]) at++;
     let last = at - 1; while (last >= 0 && !stock.close[last]) last--;
     if (at < 1 || at >= sessions.length || last < 0) continue;

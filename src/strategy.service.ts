@@ -8,6 +8,7 @@ import { estimateCharges } from './core/charges';
 import { ExitReason, OrderRecord, Position, QuoteSnapshot } from './domain';
 import { DuplicateOrderError, ExecutionService, isFinal } from './execution.service';
 import { MarketDataService, MarketQuote } from './market-data.service';
+import { MA_TREND, strategyActive } from './momentum/momentum.config';
 import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { UpstoxService } from './upstox.service';
@@ -402,6 +403,7 @@ export class StrategyService {
    */
   async manualPaperEntry(now = new Date()) {
     const cfg = loadConfig(), date = istDate(now);
+    if (!strategyActive(MA_TREND)) throw new Error('The MA trend strategy is off');
     if (cfg.mode !== 'PAPER') throw new Error('Test buys are only allowed in PAPER mode');
     if (this.position()) throw new Error('A position is already open');
     if (this.execution.activeOrders().length) throw new Error('An order is still working');

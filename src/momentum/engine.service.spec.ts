@@ -11,8 +11,8 @@ import { MomentumStore } from './momentum.store';
 
 /** Small market: 12 stocks, portfolio of 3, short periods. */
 const ENV: Record<string, string> = {
-  STRATEGY: 'NIFTY500_MOMENTUM', TRADING_MODE: 'PAPER', LIVE_TRADING_ENABLED: 'false', INITIAL_CAPITAL: '100000', MAX_STOCKS: '3', PAPER_INITIAL_BALANCE: '100000', LIVE_CAPITAL_LIMIT: '10000', LOG_LEVEL: 'ERROR',
-  MOMENTUM_SHORT_PERIOD: '10', MOMENTUM_LONG_PERIOD: '20', VOLATILITY_PERIOD: '20', MIN_VOLATILITY_OBSERVATIONS: '15', LIQUIDITY_PERIOD: '10', LIQUIDITY_MIN_OBSERVATIONS: '8', MOMENTUM_REQUESTS_PER_MINUTE: '500',
+  STRATEGY: 'NIFTY500_MOMENTUM', TRADING_MODE: 'PAPER', LIVE_TRADING_ENABLED: 'false', MOMENTUM_INITIAL_CAPITAL: '100000', MOMENTUM_MAX_STOCKS: '3', PAPER_INITIAL_BALANCE: '100000', LIVE_CAPITAL_LIMIT: '10000', LOG_LEVEL: 'ERROR',
+  MOMENTUM_SHORT_PERIOD: '10', MOMENTUM_LONG_PERIOD: '20', MOMENTUM_VOLATILITY_PERIOD: '20', MOMENTUM_MIN_VOLATILITY_OBSERVATIONS: '15', MOMENTUM_LIQUIDITY_PERIOD: '10', MOMENTUM_LIQUIDITY_MIN_OBSERVATIONS: '8', MOMENTUM_REQUESTS_PER_MINUTE: '500',
 };
 const NAMES = 'AAA BBB CCC DDD EEE FFF GGG HHH III JJJ KKK LLL'.split(' ');
 const HOLIDAYS = ['2026-12-25', '2027-01-01'];
@@ -25,6 +25,7 @@ class FakeMarket {
   online = true; down = new Set<string>(); missing = new Set<string>(); locked = new Map<string, 'BUY' | 'SELL'>(); calls = { quotes: 0, candles: 0 };
   drift: Record<string, number> = Object.fromEntries(NAMES.map((n, i) => [n, 0.004 - i * 0.0006]));
   splits: { symbol: string; date: string; ratio: number }[] = []; jumps: { symbol: string; date: string; factor: number }[] = [];
+  news: { symbol: string; isin: string; ex: string; subject: string; face: number }[] = [];
   extraClosure?: string; now = at('2026-12-18'); published?: string;
   /** Changes of trend from a date on; earlier prices stay as they were. */
   turns: { symbol: string; date: string; drift: number }[] = [];
@@ -50,6 +51,7 @@ class FakeMarket {
     for (const key of keys) { const s = key.slice(7); if (this.missing.has(s)) continue; const open = this.price(s, date, date, 'open'), price = Math.round(open * 1.004 * 100) / 100, lock = this.locked.get(s); out[key] = { price, open, bid: lock === 'SELL' ? undefined : price, ask: lock === 'BUY' ? undefined : price, tradeTime: this.now.toISOString(), fetchedAt: this.now.toISOString() }; }
     return out;
   }
+  async actions() { if (this.down.has('actions')) throw new Error('HTTP 403'); return { asOf: istDate(this.now), at: this.now.toISOString(), rows: this.news }; }
   async instrumentKey(symbol: string) { return `NSE_EQ|${symbol}`; }
   async universe() { return { date: '', source: '', stocks: NAMES.map(symbol => ({ symbol, name: `${symbol} Ltd`, key: `NSE_EQ|${symbol}` })) }; }
 }
@@ -184,10 +186,53 @@ describe('momentum paper engine', () => {
     await live('2026-12-21', '2026-12-23'); expect(state().ledger.holdings.find(x => x.symbol === 'AAA')!.quantity).toBe(shares * 5); balanced();
   });
 
-  it('doubts an unexplained price jump for three sessions before it accepts it', async () => {
-    await live('2026-12-18', '2026-12-21'); market.jumps.push({ symbol: 'AAA', date: '2026-12-22', factor: 0.4 });
-    await live('2026-12-22', '2026-12-23'); expect(engine.status().holdings.find(h => h.symbol === 'AAA')!.warning).toBeDefined(); expect(state().equity.at(-1)!.drawdownPct).toBeLessThan(5);
-    await live('2026-12-24', '2026-12-30'); expect(state().corporateActions[0].text).toContain('demerger'); expect(state().equity.at(-1)!.drawdownPct).toBeGreaterThan(10); balanced();
+  const aaa = () => state().ledger.holdings.find(h => h.symbol === 'AAA')!;
+  it('counts a crash as a loss on the day it happens', async () => {
+    await live('2026-12-18', '2026-12-21'); const before = state().equity.at(-1)!.equity, value = aaa().quantity * aaa().lastPrice; market.jumps.push({ symbol: 'AAA', date: '2026-12-22', factor: 0.4 });
+    await tick('2026-12-22', '09:16'); expect(engine.status().holdings.find(h => h.symbol === 'AAA')).toMatchObject({ live: true }); expect(engine.status().money.equity).toBeLessThan(before - value * 0.55);
+    await tick('2026-12-22', '16:30'); await tick('2026-12-23', '08:00'); expect(state().equity.at(-1)).toMatchObject({ date: '2026-12-22' }); expect(state().equity.at(-1)!.equity).toBeLessThan(before - value * 0.55); expect(state().gaps).toEqual({}); balanced();
+  });
+  it('without announcements it doubts a jump for three sessions before it accepts it', async () => {
+    await live('2026-12-18', '2026-12-21'); market.down.add('actions'); market.jumps.push({ symbol: 'AAA', date: '2026-12-22', factor: 0.4 });
+    await live('2026-12-22', '2026-12-23'); expect(engine.status().holdings.find(h => h.symbol === 'AAA')!.warning).toBeDefined(); expect(engine.status().problems).toEqual(expect.arrayContaining([expect.objectContaining({ step: 'corporate actions', fault: true })])); expect(state().equity.at(-1)!.drawdownPct).toBeLessThan(5);
+    await live('2026-12-24', '2026-12-30'); expect(state().equity.at(-1)!.drawdownPct).toBeGreaterThan(10); balanced();
+  });
+  it('credits a demerger at its value instead of showing a loss, once', async () => {
+    await live('2026-12-18', '2026-12-21'); const equity = state().equity.at(-1)!.equity, shares = aaa().quantity; market.jumps.push({ symbol: 'AAA', date: '2026-12-22', factor: 0.4 }); market.news.push({ symbol: 'AAA', isin: '', ex: '2026-12-22', subject: 'Demerger', face: 10 });
+    await tick('2026-12-22', '09:16'); expect(engine.status().money.equity / equity).toBeCloseTo(1, 1); boot(); await live('2026-12-22', '2026-12-30');
+    expect(state().corporateActions).toHaveLength(1); expect(aaa().quantity).toBe(shares); expect(state().ledger.income).toBeGreaterThan(0); for (const e of state().equity) expect(Math.abs(e.equity / equity - 1)).toBeLessThan(0.05); balanced();
+  });
+  it('credits a dividend once to shares held before the ex-date, also after restarts and days offline', async () => {
+    market.news.push({ symbol: 'AAA', isin: '', ex: '2026-12-18', subject: 'Interim Dividend - Rs 3 Per Share', face: 10 }, { symbol: 'AAA', isin: '', ex: '2026-12-22', subject: 'Interim Dividend - Rs 2 Per Share', face: 10 }, { symbol: 'BBB', isin: '', ex: '2026-12-23', subject: 'Dividend - Re 1 Per Share', face: 10 });
+    await live('2026-12-18', '2026-12-21'); const a = aaa().quantity, b = state().ledger.holdings.find(h => h.symbol === 'BBB')!.quantity; expect(state().ledger.income).toBe(0); // bought on its ex-date: not entitled
+    await tick('2026-12-22', '09:16'); boot(); await tick('2026-12-22', '09:17'); expect(state().ledger.income).toBeCloseTo(2 * a); boot(); await tick('2026-12-28', '08:00');
+    expect(state().ledger.income).toBeCloseTo(2 * a + b); expect(engine.status().money.dividends).toBeCloseTo(2 * a + b); balanced();
+  });
+  it('adjusts the ranking for a demerger', async () => {
+    const day = '2026-12-10'; market.jumps.push({ symbol: 'AAA', date: day, factor: 0.4 }); await tick('2026-12-18', '08:00'); expect(state().ranking!.ranked[0].symbol).not.toBe('AAA');
+    rmSync(join(dir, 'momentum-state.json')); boot(); market.news.push({ symbol: 'AAA', isin: '', ex: day, subject: 'Demerger', face: 10 }); await tick('2026-12-18', '08:00'); expect(state().ranking!.ranked[0].symbol).toBe('AAA'); expect(state().ranking!.warnings).toEqual({});
+  });
+  it('does not rank without the announcements', async () => { market.down.add('actions'); await tick('2026-12-18', '08:00'); expect(state().plan).toBeUndefined(); market.down.clear(); await tick('2026-12-18', '08:20'); expect(state().plan).toBeDefined(); });
+
+  it('a halt stops every order, survives a restart and ends only on resume', async () => {
+    await tick('2026-12-18', '08:00'); engine.halt('test'); await tick('2026-12-18', '09:16'); boot(); await tick('2026-12-18', '10:00'); expect(state().decisions).toEqual([]); expect(engine.status()).toMatchObject({ halt: { reason: 'test' }, activity: expect.stringContaining('halted') });
+    engine.resume(); await tick('2026-12-18', '10:01'); expect(state().decisions).toHaveLength(3); expect(state().decisions[0].priceSource).toContain('Last traded price');
+  });
+  it('EMERGENCY_STOP halts it too', async () => { process.env.EMERGENCY_STOP = 'true'; await live('2026-12-18', '2026-12-18'); expect(state().decisions).toEqual([]); delete process.env.EMERGENCY_STOP; await live('2026-12-21', '2026-12-21'); expect(state().decisions).toHaveLength(3); });
+  it('books that do not add up are discarded and halt execution', async () => {
+    await tick('2026-12-18', '08:00'); store.transaction(x => { x.ledger.realizedNet = 500; }); await tick('2026-12-18', '09:16'); expect(state().ledger.holdings).toEqual([]); expect(state().halt!.reason).toContain('do not add up');
+  });
+  it.each([['09:16', '09:20'], ['09:14', '09:16']])('login at %s: prices of that moment unless it was before the open', async (login, trade) => {
+    market.online = false; await tick('2026-12-18', '08:00'); if (login > '09:15') await tick('2026-12-18', login); market.online = true; if (login < '09:15') await tick('2026-12-18', login); await tick('2026-12-18', trade);
+    expect(state().decisions[0].priceSource).toContain(login < '09:15' ? 'Opening price' : 'Last traded price');
+  });
+  it('warns before the open when a login is missing', async () => {
+    const log = jest.spyOn(store, 'log'); market.online = false; await tick('2026-12-18', '08:10'); expect(log.mock.calls.filter(c => c[0] === 'WARN')).toEqual([]); await tick('2026-12-18', '08:31'); await tick('2026-12-18', '08:32');
+    expect(log.mock.calls.filter(c => c[0] === 'WARN' && /login before 09:15/.test(c[1]))).toHaveLength(1);
+  });
+  it('keeps the portfolio of the previous version and only ranks again', async () => {
+    await tick('2026-12-18', '08:00'); const file = join(dir, 'momentum-state.json'), old = JSON.parse(readFileSync(file, 'utf8')); old.schemaVersion = 1; old.ledger.cash = old.ledger.initialCapital = 1000000; writeFileSync(file, JSON.stringify(old)); boot();
+    expect(state()).toMatchObject({ schemaVersion: 2, ledger: { cash: 1000000 } }); expect(state().plan).toBeUndefined(); expect(state().ranking).toBeUndefined();
   });
 
   it('closes a holding that has stopped trading for good', async () => {
@@ -199,7 +244,7 @@ describe('momentum paper engine', () => {
   it('keeps protections off by default and sells at the next open when one is enabled', async () => {
     const crash = () => { for (const [i, d] of ['2026-12-21', '2026-12-22', '2026-12-23'].entries()) market.jumps.push({ symbol: 'AAA', date: d, factor: [0.9, 0.9, 0.95][i] }); };
     crash(); await live('2026-12-18', '2026-12-28'); expect(symbols()).toContain('AAA');
-    rmSync(join(dir, 'momentum-state.json')); process.env.STOP_LOSS_ENABLED = 'true'; market = new FakeMarket(); crash(); boot(); await live('2026-12-18', '2026-12-28');
+    rmSync(join(dir, 'momentum-state.json')); process.env.MOMENTUM_STOP_LOSS_ENABLED = 'true'; market = new FakeMarket(); crash(); boot(); await live('2026-12-18', '2026-12-28');
     expect(state().decisions.filter(d => d.side === 'SELL')).toEqual([expect.objectContaining({ symbol: 'AAA', date: '2026-12-23', reason: expect.stringContaining('below the average cost') })]); balanced();
   });
 
@@ -208,7 +253,7 @@ describe('momentum paper engine', () => {
   });
 
   it('keeps its cash apart from the MA trend book', async () => {
-    const main = new StoreService(); await live('2026-12-18', '2026-12-18'); expect(main.book().portfolio.cash).toBe(100000); expect(main.book().positions).toEqual([]); expect(state().ledger.cash).toBeLessThan(5000);
+    process.env.STRATEGY = 'MA_TREND,NIFTY500_MOMENTUM'; const main = new StoreService(); await live('2026-12-18', '2026-12-18'); expect(main.book().portfolio.cash).toBe(100000); expect(main.book().positions).toEqual([]); expect(state().ledger.cash).toBeLessThan(5000);
   });
 
   it('reports figures on the dashboard that add up', async () => {

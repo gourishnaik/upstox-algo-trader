@@ -1,6 +1,7 @@
 import { estimateCharges } from '../../core/charges';
 import { activeStrategies, loadMomentumConfig } from '../momentum.config';
-import { adjustmentFactors, parseAction } from '../research/dataset';
+import { adjustmentFactors } from '../research/dataset';
+import { adjustCloses, cashEvents, parseAction, readAnnouncements } from './corporate-actions';
 import { affordable, applyCorporateAction, applyProtections, buy, equityOf, executePendingExits, Ledger, markToMarket, newLedger, Quote, rebalance, sell } from './portfolio';
 import { rankStocks, StockSeries } from './ranking';
 import { lastRebalanceDate, lastSessionOfMonth, nextRebalanceDate, nextTradingDay } from './schedule';
@@ -18,29 +19,30 @@ describe('momentum configuration', () => {
     expect(cfg).toMatchObject({ initialCapital: 100000, maxStocks: 10, shortPeriod: 126, longPeriod: 252, volatilityPeriod: 252, minVolatilityObservations: 240, liquidityFilterPct: 0.1, liquidityMinObservations: 110, rebalanceMonths: [6, 12], stopLossEnabled: false, stopLossPct: 0.15, trailingStopEnabled: false, trailingStopPct: 0.2, portfolioProtectionEnabled: false, maxPortfolioDrawdownPct: 0.15, takeProfitEnabled: false, slippagePct: 0.0005 });
   });
   it('reads the block from the specification', () => {
-    const c = config({ TRADING_MODE: 'PAPER', LIVE_TRADING_ENABLED: 'false', INITIAL_CAPITAL: '100000', MAX_STOCKS: '10', LEVERAGE: '1', REBALANCE_MONTHS: '6,12', STOP_LOSS_ENABLED: 'false', STOP_LOSS_PERCENT: '15', SLIPPAGE_PERCENT: '0.05' });
+    const c = config({ TRADING_MODE: 'PAPER', LIVE_TRADING_ENABLED: 'false', MOMENTUM_INITIAL_CAPITAL: '100000', MOMENTUM_MAX_STOCKS: '10', MOMENTUM_SHORT_PERIOD: '126', MOMENTUM_LONG_PERIOD: '252', MOMENTUM_LEVERAGE: '1', MOMENTUM_REBALANCE_MONTHS: '6,12', MOMENTUM_STOP_LOSS_ENABLED: 'false', MOMENTUM_STOP_LOSS_PERCENT: '15', MOMENTUM_SLIPPAGE_PERCENT: '0.05', MOMENTUM_MARKET_OPEN: '09:15' });
     expect(c).toEqual(cfg);
   });
-  it.each([[{ TRADING_MODE: 'LIVE' }], [{ LIVE_TRADING_ENABLED: 'true' }], [{ LEVERAGE: '2' }], [{ MOMENTUM_LEVERAGE: '5' }], [{ REBALANCE_MONTHS: '13' }], [{ MAX_STOCKS: 'ten' }], [{ STOP_LOSS_ENABLED: 'maybe' }]])('refuses %j', env => { expect(() => config(env as any)).toThrow(/Invalid/); });
+  it.each([[{ TRADING_MODE: 'LIVE' }], [{ LIVE_TRADING_ENABLED: 'true' }], [{ MOMENTUM_LEVERAGE: '5' }], [{ MOMENTUM_REBALANCE_MONTHS: '13' }], [{ MOMENTUM_MAX_STOCKS: 'ten' }], [{ MOMENTUM_STOP_LOSS_ENABLED: 'maybe' }]])('refuses %j', env => { expect(() => config(env as any)).toThrow(/Invalid/); });
+  it('names a setting that lost its prefix instead of ignoring it', () => { expect(() => config({ INITIAL_CAPITAL: '1000000' })).toThrow(/MOMENTUM_INITIAL_CAPITAL/); });
   it('leaves the existing strategy in charge when STRATEGY is not set', () => {
     expect(activeStrategies({})).toEqual(['MA_TREND']);
     expect(activeStrategies({ STRATEGY: 'ma_trend, nifty500_momentum' })).toEqual(['MA_TREND', 'NIFTY500_MOMENTUM']);
     expect(() => activeStrategies({ STRATEGY: 'OTHER' })).toThrow();
   });
-  it('does not take over settings that belong to the other strategy or market', () => {
-    const both = { STRATEGY: 'MA_TREND,NIFTY500_MOMENTUM', STOP_LOSS_PERCENT: '5', STT_BUY_PERCENT: '0', BROKERAGE_PER_ORDER: '30' };
-    expect(config(both)).toMatchObject({ stopLossPct: 0.15, charges: { sttBuyPct: 0.001, brokeragePerOrder: 20 } });
-    expect(config({ ...both, MOMENTUM_STOP_LOSS_PERCENT: '12' }).stopLossPct).toBeCloseTo(0.12);
+  it.each(['NIFTY500_MOMENTUM', 'MA_TREND,NIFTY500_MOMENTUM'])('with STRATEGY=%s no setting of the other strategy has any effect', STRATEGY => {
+    const other = { STRATEGY, STOP_LOSS_PERCENT: '5', SLIPPAGE_PERCENT: '1', STT_BUY_PERCENT: '0', BROKERAGE_PER_ORDER: '30', MARKET_OPEN: '09:00', MARKET_CLOSE: '23:30', MAX_QUOTE_AGE_SECONDS: '7' };
+    expect(config(other)).toEqual(cfg);
+    expect(config({ ...other, MOMENTUM_STOP_LOSS_PERCENT: '12' }).stopLossPct).toBeCloseTo(0.12);
   });
 });
 
 describe('momentum ranking', () => {
-  const small = config({ MOMENTUM_SHORT_PERIOD: '5', MOMENTUM_LONG_PERIOD: '10', VOLATILITY_PERIOD: '20', MIN_VOLATILITY_OBSERVATIONS: '10', LIQUIDITY_PERIOD: '10', LIQUIDITY_MIN_OBSERVATIONS: '5', LIQUIDITY_FILTER_PERCENT: '25' });
+  const small = config({ MOMENTUM_SHORT_PERIOD: '5', MOMENTUM_LONG_PERIOD: '10', MOMENTUM_VOLATILITY_PERIOD: '20', MOMENTUM_MIN_VOLATILITY_OBSERVATIONS: '10', MOMENTUM_LIQUIDITY_PERIOD: '10', MOMENTUM_LIQUIDITY_MIN_OBSERVATIONS: '5', MOMENTUM_LIQUIDITY_FILTER_PERCENT: '25' });
   const sessions = Array.from({ length: 30 }, (_, i) => `2026-01-${String(i + 1).padStart(2, '0')}`);
   const stock = (symbol: string, drift: number, turnover: number, swing = 0.01): StockSeries => ({ symbol, closes: sessions.map((_, i) => 100 * Math.exp(drift * i + (i % 2 ? swing : -swing))), turnover: sessions.map(() => turnover) });
 
   it('computes returns, annualised volatility, Z-scores and the 50/50 score as specified', () => {
-    const stocks = [stock('A', 0.01, 500), stock('B', 0.002, 400), stock('C', -0.004, 300), stock('D', 0.005, 600)], r = rankStocks(sessions, stocks, config({ ...envOf(small), LIQUIDITY_FILTER_PERCENT: '0' }));
+    const stocks = [stock('A', 0.01, 500), stock('B', 0.002, 400), stock('C', -0.004, 300), stock('D', 0.005, 600)], r = rankStocks(sessions, stocks, config({ ...envOf(small), MOMENTUM_LIQUIDITY_FILTER_PERCENT: '0' }));
     const a = r.ranked.find(x => x.symbol === 'A')!, closes = stocks[0].closes as number[], t = 29;
     expect(a.returnShort).toBeCloseTo(closes[t] / closes[t - 5] - 1, 12);
     expect(a.returnLong).toBeCloseTo(closes[t] / closes[t - 10] - 1, 12);
@@ -56,7 +58,7 @@ describe('momentum ranking', () => {
     const base = [stock('A', 0.01, 500), stock('B', 0.002, 400), stock('D', 0.005, 600)];
     const r = rankStocks(sessions, [...base, stock('WILD', 0.2, 1)], small);
     expect(r.excluded).toEqual([expect.objectContaining({ symbol: 'WILD', reason: expect.stringContaining('Illiquid') })]);
-    expect(r.ranked).toEqual(rankStocks(sessions, base, config({ ...envOf(small), LIQUIDITY_FILTER_PERCENT: '0' })).ranked);
+    expect(r.ranked).toEqual(rankStocks(sessions, base, config({ ...envOf(small), MOMENTUM_LIQUIDITY_FILTER_PERCENT: '0' })).ranked);
   });
   it('excludes short history, missing signal candle and flat prices, with the reason', () => {
     const young = stock('YOUNG', 0.01, 500); young.closes.fill(undefined, 0, 24);
@@ -65,7 +67,7 @@ describe('momentum ranking', () => {
     const r = rankStocks(sessions, [young, halted, flat, stock('A', 0.01, 500)], small);
     expect(Object.fromEntries(r.excluded.map(e => [e.symbol, e.reason]))).toMatchObject({ YOUNG: expect.stringContaining('Insufficient history'), HALTED: 'No candle on the signal date', FLAT: 'Zero volatility' });
   });
-  function envOf(c: typeof small) { return { MOMENTUM_SHORT_PERIOD: String(c.shortPeriod), MOMENTUM_LONG_PERIOD: String(c.longPeriod), VOLATILITY_PERIOD: String(c.volatilityPeriod), MIN_VOLATILITY_OBSERVATIONS: String(c.minVolatilityObservations), LIQUIDITY_PERIOD: String(c.liquidityPeriod), LIQUIDITY_MIN_OBSERVATIONS: String(c.liquidityMinObservations) }; }
+  function envOf(c: typeof small) { return { MOMENTUM_SHORT_PERIOD: String(c.shortPeriod), MOMENTUM_LONG_PERIOD: String(c.longPeriod), MOMENTUM_VOLATILITY_PERIOD: String(c.volatilityPeriod), MOMENTUM_MIN_VOLATILITY_OBSERVATIONS: String(c.minVolatilityObservations), MOMENTUM_LIQUIDITY_PERIOD: String(c.liquidityPeriod), MOMENTUM_LIQUIDITY_MIN_OBSERVATIONS: String(c.liquidityMinObservations) }; }
 });
 
 describe('rebalance calendar', () => {
@@ -97,7 +99,7 @@ describe('virtual portfolio', () => {
     expect(l.cash).toBeGreaterThanOrEqual(0); expectBalanced(l);
   });
   it('rebalances: sells leavers first, trims, keeps, tops up and buys newcomers', () => {
-    const l = newLedger(100000), c = config({ MAX_STOCKS: '4' });
+    const l = newLedger(100000), c = config({ MOMENTUM_MAX_STOCKS: '4' });
     rebalance(l, 'P1', pick('A', 'B', 'C', 'D'), () => '', prices({ A: 100, B: 100, C: 100, D: 100 }), '2026-06-30', c);
     const d = rebalance(l, 'P2', pick('B', 'C', 'E', 'A'), s => `rank 57 (${s})`, prices({ A: 200, B: 100, C: 50, D: 100, E: 40 }), '2026-12-31', c);
     const sides = d.map(x => x.side), lastSell = sides.lastIndexOf('SELL'), firstBuy = sides.indexOf('BUY');
@@ -111,14 +113,14 @@ describe('virtual portfolio', () => {
     expectBalanced(l);
   });
   it('gives a reason for every skipped order', () => {
-    const l = newLedger(1000), c = config({ MAX_STOCKS: '3' });
+    const l = newLedger(1000), c = config({ MOMENTUM_MAX_STOCKS: '3' });
     const d = rebalance(l, 'P', pick('DEAR', 'GONE', 'LOCKED'), () => '', prices({ DEAR: 5000, LOCKED: { price: 10, blocked: 'BUY' } }), '2026-12-18', c);
     expect(d.map(x => [x.symbol, x.status])).toEqual([['DEAR', 'SKIPPED'], ['GONE', 'SKIPPED'], ['LOCKED', 'SKIPPED']]);
     expect(d[0].reason).toContain('costs more than'); expect(d[1].reason).toContain('no usable market price'); expect(d[2].reason).toContain('no sellers');
     expect(l.cash).toBe(1000);
   });
   it('keeps a sale without a price or buyer pending and fills it later', () => {
-    const l = newLedger(10000), c = config({ MAX_STOCKS: '1' });
+    const l = newLedger(10000), c = config({ MOMENTUM_MAX_STOCKS: '1' });
     rebalance(l, 'P1', pick('A'), () => '', prices({ A: 100 }), '2026-06-30', c);
     rebalance(l, 'P2', pick('B'), () => 'rank 80', prices({ A: { price: 90, blocked: 'SELL' }, B: 100 }), '2026-12-31', c);
     expect(l.holdings.find(h => h.symbol === 'A')!.exitPending).toMatchObject({ kind: 'REBALANCE_EXIT' });
@@ -134,7 +136,7 @@ describe('virtual portfolio', () => {
   });
   it('holds its accounting identity through 2,000 random operations', () => {
     let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const l = newLedger(100000), names = 'ABCDEFGHIJKLMNOP'.split(''), p: Record<string, number> = Object.fromEntries(names.map(n => [n, 50 + rnd() * 900])), c = config({ MAX_STOCKS: '5', STOP_LOSS_ENABLED: 'true', TRAILING_STOP_ENABLED: 'true', TAKE_PROFIT_ENABLED: 'true' });
+    const l = newLedger(100000), names = 'ABCDEFGHIJKLMNOP'.split(''), p: Record<string, number> = Object.fromEntries(names.map(n => [n, 50 + rnd() * 900])), c = config({ MOMENTUM_MAX_STOCKS: '5', MOMENTUM_STOP_LOSS_ENABLED: 'true', MOMENTUM_TRAILING_STOP_ENABLED: 'true', MOMENTUM_TAKE_PROFIT_ENABLED: 'true' });
     for (let i = 0; i < 2000; i++) {
       for (const n of names) p[n] = Math.max(5, p[n] * (1 + (rnd() - 0.49) * 0.08));
       const quote = (s: string) => (rnd() < 0.1 ? undefined : { price: p[s] });
@@ -157,10 +159,10 @@ describe('optional protections', () => {
   const held = (env: Record<string, string>, path: number[]) => { const c = config(env), l = newLedger(10000); buy(l, 'A', 90, 100, 'd0', c); path.forEach((p, i) => { markToMarket(l, () => p, `d${i}`); applyProtections(l, `d${i}`, c); }); return l.holdings[0].exitPending?.kind; };
   it('do nothing by default, whatever happens', () => { expect(held({}, [150, 60, 20, 400])).toBeUndefined(); });
   it('trigger on their own rule only', () => {
-    expect(held({ STOP_LOSS_ENABLED: 'true' }, [86])).toBeUndefined(); expect(held({ STOP_LOSS_ENABLED: 'true' }, [84])).toBe('STOP_LOSS');
-    expect(held({ TRAILING_STOP_ENABLED: 'true' }, [200, 161])).toBeUndefined(); expect(held({ TRAILING_STOP_ENABLED: 'true' }, [200, 159])).toBe('TRAILING_STOP');
-    expect(held({ TAKE_PROFIT_ENABLED: 'true' }, [149])).toBeUndefined(); expect(held({ TAKE_PROFIT_ENABLED: 'true' }, [151])).toBe('TAKE_PROFIT');
-    expect(held({ PORTFOLIO_PROTECTION_ENABLED: 'true' }, [88])).toBeUndefined(); expect(held({ PORTFOLIO_PROTECTION_ENABLED: 'true' }, [120, 98])).toBe('PORTFOLIO_PROTECTION');
+    expect(held({ MOMENTUM_STOP_LOSS_ENABLED: 'true' }, [86])).toBeUndefined(); expect(held({ MOMENTUM_STOP_LOSS_ENABLED: 'true' }, [84])).toBe('STOP_LOSS');
+    expect(held({ MOMENTUM_TRAILING_STOP_ENABLED: 'true' }, [200, 161])).toBeUndefined(); expect(held({ MOMENTUM_TRAILING_STOP_ENABLED: 'true' }, [200, 159])).toBe('TRAILING_STOP');
+    expect(held({ MOMENTUM_TAKE_PROFIT_ENABLED: 'true' }, [149])).toBeUndefined(); expect(held({ MOMENTUM_TAKE_PROFIT_ENABLED: 'true' }, [151])).toBe('TAKE_PROFIT');
+    expect(held({ MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' }, [88])).toBeUndefined(); expect(held({ MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' }, [120, 98])).toBe('PORTFOLIO_PROTECTION');
   });
 });
 
@@ -171,5 +173,21 @@ describe('corporate action parsing', () => {
   it('adjusts only prices before the event', () => {
     const f = adjustmentFactors({ events: [{ at: 3, priceFactor: 0.5 }] } as any, 4, 5);
     expect([...f]).toEqual([0.5, 0.5, 0.5, 1, 1]);
+  });
+
+  // The three real cases of 2026, and a dividend followed by a split.
+  const bar = (date: string, open: number, close: number) => ({ date, open, close }), note = (ex: string, subject: string, face = 10) => ({ symbol: 'X', isin: 'I', ex, subject, face });
+  it('a demerger lowers earlier closes and is worth the fall at the open', () => {
+    const list = [bar('2026-09-04', 720, 728.25), bar('2026-09-07', 260, 270)], [e] = cashEvents([note('2026-09-07', 'Demerger')], list, '2026-09-30');
+    expect(e).toMatchObject({ kind: 'DEMERGER', date: '2026-09-07' }); expect(e.cash).toBeCloseTo(468.25); expect(adjustCloses(list, [e]).map(b => b.close)).toEqual([expect.closeTo(260, 6), 270]);
+  });
+  it('a rights issue is valued at the theoretical price', () => { const [e] = cashEvents([note('2026-10-01', 'Rights 2:21 @ Premium Rs 748/-', 2)], [bar('2026-09-30', 800, 827.5), bar('2026-10-01', 815, 810)], '2026-10-30'); expect(e.priceFactor).toBeCloseTo(0.9919, 3); });
+  it('a dividend is converted to the share basis after a later split', () => {
+    const news = [note('2026-03-02', 'Interim Dividend - Rs 10 Per Share'), note('2026-05-04', 'Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share')], restated = [bar('2026-02-27', 100, 100), bar('2026-03-02', 99, 99), bar('2026-05-04', 98, 98)];
+    expect(cashEvents(news, restated, '2026-05-10')[0].cash).toBeCloseTo(2); expect(cashEvents(news, restated, '2026-04-01')[0].cash).toBeCloseTo(10); expect(cashEvents(news, restated, '2026-05-10')[0].priceFactor).toBe(1);
+  });
+  it('reads the feed: shares only, no duplicates, no undated rows', () => {
+    const row = { symbol: 'X', isin: 'I', series: 'EQ', exDate: '07-Sep-2026', subject: 'Demerger', faceVal: '2' };
+    expect(readAnnouncements([row, row, { ...row, series: 'GB' }, { ...row, exDate: '-' }])).toEqual([{ symbol: 'X', isin: 'I', ex: '2026-09-07', subject: 'Demerger', face: 2 }]);
   });
 });

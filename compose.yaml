@@ -9,14 +9,20 @@ services:
       - .env
     environment:
       PORT: ${PORT:-4300}
+      BACKUP_DIR: /app/backups
+      # Inside the container; who can reach it is decided by BIND_ADDRESS under ports.
+      LISTEN_HOST: 0.0.0.0
       # Windows bind mounts don't emit file events; poll so `nest --watch` sees edits
       TSC_WATCHFILE: DynamicPriorityPolling
       TSC_WATCHDIRECTORY: DynamicPriorityPolling
       CHOKIDAR_USEPOLLING: "true"
     ports:
-      - "${PORT:-4300}:${PORT:-4300}"
+      # This computer only. BIND_ADDRESS=0.0.0.0 opens the dashboard to the network, over plain HTTP.
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-4300}:${PORT:-4300}"
     volumes:
       - ./data:/app/data
+      # Point BACKUP_HOST_DIR at another disk or a synced folder to survive a disk failure.
+      - ${BACKUP_HOST_DIR:-./data/backups}:/app/backups
       - ./src:/app/src
       - ./public:/app/public
     command: npm run start:dev
@@ -26,7 +32,7 @@ services:
         - CMD
         - node
         - -e
-        - fetch('http://127.0.0.1:'+(process.env.PORT || 4300)+'/api/status').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
+        - fetch('http://127.0.0.1:'+(process.env.PORT || 4300)+'/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))
       interval: 15s
       timeout: 5s
       retries: 5

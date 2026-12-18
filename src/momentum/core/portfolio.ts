@@ -25,6 +25,8 @@ export interface Holding {
   bought: number; boughtValue: number; sold: number; soldValue: number; charges: number; income: number; realizedNet: number;
   /** Sell at the next session with a price: a risk exit, or a rebalance sale that found no price. */
   exitPending?: { kind: ExitKind; reason: string; since: string };
+  /** Dividends, rights and demergers already credited, as `ex-date|kind`, so none is paid twice. */
+  applied?: string[];
 }
 export interface ClosedTrade {
   symbol: string; entryDate: string; exitDate: string; bought: number; averageBuy: number; averageSell: number;
@@ -103,6 +105,15 @@ export function applyCorporateAction(l: Ledger, symbol: string, a: { shareRatio:
   l.cash += income + payout; l.income += income; l.realizedNet += income + payout - fractionCost;
   if (h.quantity === 0) l.holdings = l.holdings.filter(x => x !== h);
   return { before, after: whole, cash: income + payout };
+}
+
+/** Cash and purchase costs must add up to the capital plus realised profit. Returns what is wrong, if anything. */
+export function ledgerFault(l: Ledger) {
+  const gap = l.cash + l.holdings.reduce((a, h) => a + h.cost + h.entryCharges, 0) - l.initialCapital - l.realizedNet;
+  if (!Number.isFinite(gap) || Math.abs(gap) > 0.5) return `the books do not add up (difference ${inr(gap)})`;
+  if (l.cash < -0.01) return `cash would be negative (${inr(l.cash)})`;
+  const bad = l.holdings.find(h => !Number.isInteger(h.quantity) || h.quantity < 1 || !(h.lastPrice > 0));
+  return bad ? `${bad.symbol} has an impossible quantity or price` : undefined;
 }
 
 const decisionId = (planId: string, side: string, symbol: string) => `${planId}:${side}:${symbol}`;

@@ -38,7 +38,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
     const cfg = loadConfig();
     if (!strategyActive(MA_TREND)) {
       const open = this.risk.openPosition();
-      this.store.log(open ? 'WARN' : 'INFO', 'startup', `MA trend strategy is off (STRATEGY=${process.env.STRATEGY})${open ? `: its open position of ${open.quantity} ${open.symbol} is NOT monitored` : ''}`);
+      this.store.log(open ? 'WARN' : 'INFO', 'startup', `MA trend strategy is off (STRATEGY=${process.env.STRATEGY})${open ? `: its open position of ${open.quantity} ${open.symbol} will be sold at the next live price (paper)` : ''}`);
+      if (open) { if (cfg.mode === 'LIVE') this.store.log('ERROR', 'startup', `Sell ${open.quantity} ${open.symbol} at the broker yourself: the strategy that managed it is off`); else this.timer = setInterval(() => void this.retire(), 30000); }
       return;
     }
     this.store.log('INFO', 'startup', `Conservative MA trend strategy: ${describeConfig(cfg)}`);
@@ -54,6 +55,23 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() {
     if (this.timer) clearInterval(this.timer);
     this.releaseLock();
+  }
+
+  /**
+   * The strategy is off but its paper book still holds something: sell it at the first live price.
+   * A price counts as live only if the contract traded within two minutes, so never outside its hours.
+   */
+  async retire(now = new Date()) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const p = this.risk.openPosition();
+      if (!p) { clearInterval(this.timer); this.timer = undefined; return; }
+      if (!this.upstox.token()) { this.waitLog(`${p.quantity} ${p.symbol} will be sold (paper) once Upstox is connected while its market is open${p.contractExpiry ? `; the contract expires ${p.contractExpiry}` : ''}`); return; }
+      const quote = (await this.upstox.quotes([p.instrumentKey]))[p.instrumentKey];
+      if (!quote?.tradeTime || now.getTime() - Date.parse(quote.tradeTime) > 120000) { this.waitLog(`${p.quantity} ${p.symbol}: waiting for a live price to sell at`); return; }
+      await this.strategy.exit('STRATEGY_OFF', quote.price, now, true);
+    } catch (error) { this.waitLog(`Closing the leftover position failed: ${(error as Error).message}; will be retried`); } finally { this.busy = false; }
   }
 
   /** One scheduler per data directory: a second process would double every order. */

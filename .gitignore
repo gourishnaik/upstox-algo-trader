@@ -8,6 +8,7 @@ data/momentum/
 data/history/
 data/logs/
 data/reports/
+data/backups/
 !data/.gitkeep
 .worktrees/
 .env.backup*

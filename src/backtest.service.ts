@@ -47,6 +47,7 @@ export class BacktestService implements OnModuleInit {
 
   /** The result for the current strategy, or the run in progress. */
   status() {
+    if (!strategyActive(MA_TREND)) return { current: undefined, running: false, error: 'The MA trend strategy is off' };
     const current = this.latest?.fingerprint === this.fingerprint() ? this.latest : undefined;
     if (!current) void this.ensure();
     return { current, running: !!this.running, error: current ? undefined : this.lastError };

@@ -27,6 +27,7 @@
     <div class="top-status">
       <span id="connection" class="status-badge"><i></i>Checking</span>
       <span class="mode-badge">PAPER ONLY</span>
+      <form id="logout" method="post" action="/api/session/end" hidden><button class="button" type="submit">Log out</button></form>
     </div>
   </header>
 
@@ -39,7 +40,7 @@
         <p id="next" class="supporting"></p>
         <p id="updated" class="timestamp"></p>
       </div>
-      <div class="actions"><a id="connect" class="button button-primary" href="/api/auth/login" hidden>Connect Upstox</a></div>
+      <div class="actions"><button id="halt" class="button" type="button" hidden>Halt execution</button><a id="connect" class="button button-primary" href="/api/auth/login" hidden>Connect Upstox</a></div>
     </section>
     <div id="notices"></div>
 

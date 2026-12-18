@@ -17,7 +17,7 @@
   function ma(d){
     const on=(d.strategies||['MA_TREND']).includes('MA_TREND'),p=d.position;
     return card({href:'/',name:'MA trend',on,pill:on?(d.mode==='LIVE'&&d.liveConfirmed?'LIVE':'PAPER'):'OFF',equity:d.equity,start:d.portfolio.configuredCapital,
-      detail:p?`${on?'Holding':'Not monitored:'} ${p.quantity} ${p.symbol}${on&&!d.authenticated?' · stop not checked until you log in':''}`:on?`Watching ${d.config.symbol}, no position`:'Not in STRATEGY'});
+      detail:p?`${on?'Holding':'Being sold:'} ${p.quantity} ${p.symbol}${on&&!d.authenticated?' · stop not checked until you log in':''}`:on?`Watching ${d.config.symbol}, no position`:'Not in STRATEGY'});
   }
   function momentum(d){
     if(!d.active)return card({href:'/momentum.html',name:'Nifty 500 Momentum',on:false,pill:'OFF',detail:'Not in STRATEGY'});

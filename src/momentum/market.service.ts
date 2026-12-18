@@ -2,14 +2,21 @@ import { Injectable } from '@nestjs/common';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { downloadDailyCandles, resolveInstrumentKey } from '../backtest/history';
-import { istDate } from '../core/calendar';
+import { addDays, istDate } from '../core/calendar';
 import { Candle, QuoteSnapshot } from '../domain';
 import { StoreService } from '../store.service';
 import { UpstoxService } from '../upstox.service';
+import { Announcement, readAnnouncements } from './core/corporate-actions';
 import { loadMomentumConfig } from './momentum.config';
 
 export interface Constituent { symbol: string; name: string; key: string; }
 export interface Universe { date: string; stocks: Constituent[]; source: string; }
+/** NSE announcements of the past 15 months and the weeks ahead, as they stood on `asOf`. */
+export interface ActionFeed { asOf: string; at: string; rows: Announcement[]; }
+/** Older announcements than this are not trusted: a demerger since then would distort the ranking. */
+const MAX_ACTIONS_AGE_DAYS = 7;
+const ACTIONS_REFRESH_MS = 4 * 3600000, ACTIONS_RETRY_MS = 10 * 60000;
+const BROWSER = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36', 'Accept-Language': 'en-US,en;q=0.9' };
 const INDEX_KEY = 'NSE_INDEX|Nifty 500';
 /** A cached constituent list older than this is not used for a ranking. The index changes twice a year. */
 const MAX_UNIVERSE_AGE_DAYS = 45;
@@ -35,6 +42,9 @@ export function parseConstituents(csv: string): Constituent[] {
 @Injectable()
 export class MomentumMarketService {
   private nextSlot = 0;
+  private feed?: ActionFeed;
+  private feedTriedAt = 0;
+  private feedError = '';
   constructor(private readonly store: StoreService, private readonly upstox: UpstoxService) {}
 
   /** Quotes need a login; candles, holidays and constituents are public. */
@@ -84,6 +94,39 @@ export class MomentumMarketService {
     }
     if (saved && (Date.parse(today) - Date.parse(saved.date)) / 86400000 <= MAX_UNIVERSE_AGE_DAYS) { this.store.log('WARN', 'momentum', `Nifty 500 list not refreshed (${errors.join('; ')}); using the copy of ${saved.date}`); return saved; }
     throw new Error(`Nifty 500 constituents unavailable: ${errors.join('; ')}`);
+  }
+
+  /**
+   * Splits, bonuses, rights, demergers and dividends announced on NSE. Refreshed every four hours;
+   * a copy of at most a week bridges an outage. Throws when there is nothing recent enough.
+   */
+  async actions(now = new Date()): Promise<ActionFeed> {
+    const file = join(this.store.dataDir, 'momentum', 'corporate-actions.json'), today = istDate(now);
+    if (!this.feed) try { if (existsSync(file)) this.feed = JSON.parse(readFileSync(file, 'utf8')); } catch { /* downloaded again below */ }
+    const current = this.feed?.asOf === today && now.getTime() - Date.parse(this.feed.at) < ACTIONS_REFRESH_MS;
+    if (!current && Date.now() - this.feedTriedAt >= ACTIONS_RETRY_MS) {
+      this.feedTriedAt = Date.now();
+      try {
+        const rows = await this.retry('NSE corporate actions', () => this.downloadActions(addDays(today, -455), addDays(today, 45)), 2);
+        this.feed = { asOf: today, at: now.toISOString(), rows }; this.feedError = '';
+        mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(this.feed));
+      } catch (error) {
+        if (!this.feedError && this.feed) this.store.log('WARN', 'momentum', `${(error as Error).message}; using the announcements of ${this.feed.asOf}`);
+        this.feedError = (error as Error).message;
+      }
+    }
+    if (this.feed && (Date.parse(today) - Date.parse(this.feed.asOf)) / 86400000 <= MAX_ACTIONS_AGE_DAYS) return this.feed;
+    throw new Error(this.feedError || 'NSE corporate actions unavailable');
+  }
+  private async downloadActions(from: string, to: string) {
+    const page = 'https://www.nseindia.com/companies-listing/corporate-filings-actions', dmy = (d: string) => d.split('-').reverse().join('-');
+    // The API answers only with the cookies of a page visit.
+    const home = await fetch(page, { headers: BROWSER, signal: AbortSignal.timeout(20000) }), cookie = home.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+    const r = await fetch(`https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date=${dmy(from)}&to_date=${dmy(to)}`, { headers: { ...BROWSER, Referer: page, Cookie: cookie }, signal: AbortSignal.timeout(45000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const body: any = await r.json(), rows = Array.isArray(body) ? readAnnouncements(body) : [];
+    if (rows.length < 500) throw new Error(`only ${rows.length} announcements in 15 months`);
+    return rows;
   }
 
   /** Spaces requests evenly so a full ranking stays below the Upstox rate limits. */

@@ -1,14 +1,20 @@
-# Upstox MA Trend Trader
+# Upstox Algo Trader
 
-NestJS app that trades a **conservative EMA trend-following strategy** on an NSE ETF
-(default **NIFTYBEES**) through Upstox. It has three modes: historical **backtest**, **paper**
+NestJS app with two strategies, chosen with `STRATEGY`:
+
+- **[Nifty 500 Momentum Rotation](#nifty-500-momentum-rotation-paper-only)**: the default in
+  `.env.example`. Paper only.
+- **MA trend**: a conservative EMA trend-following strategy on an NSE ETF (default **NIFTYBEES**),
+  described in the sections from [MA trend strategy](#ma-trend-strategy) on.
+
+The MA trend strategy trades through Upstox. It has three modes: historical **backtest**, **paper**
 trading on live market data, and **live** trading (off by default). Positions, orders, stop
 levels and logs are persisted, so a restart resumes exactly where it stopped.
 
 > This is trading software, not a promise of returns. Read the backtest section before using
 > real money: with small capital, fixed per-order charges outweigh this strategy's edge.
 
-## Strategy
+## MA trend strategy
 
 All parameters come from environment variables (see `.env.example`). Defaults:
 
@@ -32,15 +38,13 @@ limits or the emergency stop.
 Profits, losses and every charge flow into strategy cash, and the next position is sized from
 the updated equity (compounding).
 
-The app can also run a second, paper-only strategy: [Nifty 500 Momentum Rotation](#nifty-500-momentum-rotation-paper-only).
-
 ## Quick start (paper)
 
 ```bash
-cp .env.example .env     # set UPSTOX_API_KEY / UPSTOX_API_SECRET, AUTO_START=true
+cp .env.example .env     # set UPSTOX_API_KEY and UPSTOX_API_SECRET
 npm install
 npm test
-npm run backtest         # downloads history, prints metrics, saves data/reports/
+npm run backtest         # MA trend only: downloads history, prints metrics, saves data/reports/
 npm run start:dev        # dashboard: http://localhost:4300
 ```
 
@@ -54,6 +58,26 @@ docker compose up --build -d
 docker compose logs -f trader
 docker compose exec trader npm run backtest
 ```
+
+## Access, alerts and backups
+
+**Access.** The dashboard and API answer only to this computer, and buttons pressed by other websites
+are refused. Anyone using this computer can open it. Set `DASHBOARD_PASSWORD` (at least 12 characters) to
+require a login: it lasts 7 days and ends when the password changes, and ten wrong passwords block
+logins for 15 minutes. `BIND_ADDRESS=0.0.0.0` opens the port to the network and is refused without a
+password. That is plain HTTP, where the password can be read along the way: use an SSH tunnel, a VPN or an
+HTTPS proxy instead.
+
+**Alerts.** Warnings, errors, trades and the daily summary can go to Telegram. Create a bot with
+`@BotFather`, send it any message, read your chat id from
+`https://api.telegram.org/bot<token>/getUpdates`, then set `ALERT_TELEGRAM_TOKEN` and
+`ALERT_TELEGRAM_CHAT_ID` and recreate the container. A start-up message confirms it works. The app
+cannot report that it, the computer or the network is down: a missing daily summary is the sign of that.
+
+**Backups.** Within five minutes of a change both portfolios are copied to
+`data/backups/YYYY-MM-DD/`, without the Upstox session; 90 days are kept. Set `BACKUP_HOST_DIR` to
+another disk or a synced folder, otherwise a disk failure takes the copies along. To restore, stop the
+container, copy the file of the wanted day to `data/`, and start it again.
 
 ## Modes
 
@@ -96,8 +120,8 @@ NIFTYBEES returned 12.7% CAGR with a 60% max drawdown.
 
 ### Trend profile (the values in `.env.example`)
 
-The code defaults above are the original specification. `.env.example` ships a different
-profile, chosen by a parameter sweep (`npm run backtest:sweep`) ranked on 2005–2015 only and
+The code defaults above are the original specification. `.env.example` lists a different
+profile (commented out), chosen by a parameter sweep (`npm run backtest:sweep`) ranked on 2005–2015 only and
 then checked on 2016–2026:
 
 ```
@@ -196,23 +220,33 @@ order methods, it refuses to start with `TRADING_MODE=LIVE` or `LIVE_TRADING_ENA
 
 How the engine behaves:
 
-- **Prices.** Orders fill at the official opening price plus slippage and Upstox delivery charges.
-  If there were no quotes within 15 minutes of the open, for example because of a late login, the
-  last traded price is used and shown as such. A stock without a quote for 30 minutes is skipped with the reason. A
-  stock locked at its price limit is not bought (or sold).
-- **Login.** Quotes need the daily Upstox login, so connect before 09:15 on rebalance days. Rankings
-  and daily valuation work without it.
+- **Settings.** It reads only `MOMENTUM_<NAME>` (see `.env.example`), so no value meant for MA trend
+  reaches it. The old names without the prefix are refused at start-up.
+- **Prices.** Orders fill at the official opening price plus slippage and Upstox delivery charges, but
+  only if the app was running and logged in to Upstox before the open and saw the first quotes
+  within two minutes of it. Otherwise they fill at the last traded price, the way a late order would. A stock
+  without a quote for 30 minutes is skipped with the reason. A stock locked at its price limit is not
+  bought (or sold).
+- **Login.** The Upstox session ends every day at 03:30, so connect between 03:30 and 09:15 on rebalance days;
+  a warning goes out from 08:30. Rankings and daily valuation work without it.
+- **Halt.** *Halt* on the dashboard, `POST /api/momentum/controls/halt` or `EMERGENCY_STOP=true` stops all
+  orders at once, including a rebalance that is under way. Valuation continues. *Resume* carries on with
+  what was planned. The engine also halts itself when its books do not add up.
 - **Candles.** Upstox publishes a day's candle overnight, so the ranking of 31 December appears in
   the early hours of the next day. The app has to be running between then and the open, or it catches up later.
+- **Corporate actions.** Upstox restates past candles for splits and bonuses, not for demergers or rights.
+  The engine reads NSE's announcements and adjusts the ranking for them. Dividends, the value of rights and
+  the value of a demerged business are credited to cash on the ex-date. Without NSE's announcements (copies up
+  to 7 days old are accepted) it does not rank.
+- **Crashes.** A fall of more than 25% counts immediately when NSE lists no corporate action for that day. Only
+  when NSE cannot be reached is the old price kept, for at most three sessions, with a warning.
 - **State.** `data/momentum-state.json` has its own cash and history. Each rebalance is written in one
   step and has a fixed id, so a restart or a second process cannot repeat it. To start again, stop
   the app and move the file away.
-- **Splits and bonuses** are recognised when Upstox restates past candles. A jump above 25% without
-  such an explanation is left out of the valuation for three sessions, then accepted.
 
-Limits of the paper engine: ordinary dividends are not credited (about 1% a year in the backtest);
-Upstox candles are not adjusted for demergers, so affected stocks are marked in the ranking and a
-spun-off company is not added to the portfolio.
+Limits of the paper engine: a spun-off company is credited as cash (the fall of the parent on the
+ex-date) instead of being added to the portfolio; dividends count on the ex-date, though
+they are paid weeks later; taxes are not modelled.
 
 ### Backtest
 
@@ -245,7 +279,17 @@ npm run momentum:backtest     # results above, also shown on the dashboard
 npm run momentum:replay       # runs the paper engine itself through past sessions and compares
 ```
 
-The replay of 2016-2026 placed the same 373 orders as the backtest. The constituent history is in
+The replay runs the paper engine through 2016-2026 with the same prices and NSE announcements. With
+₹10 crore it places the same 374 orders as the backtest and ends on the same value. With ₹1,00,000 the dates
+and stocks are the same but the share counts drift apart, because one share more or less after a
+bonus on the same day as a split matters at that size; it ends 1.5% above the backtest.
+
+`data/` is not in the repository, so the numbers above can only be checked by building the dataset:
+run the commands above in this order. They download from NSE's public archives. The dataset behind
+the table has SHA-256 `5971c0714e58d5e24368049e7e33c831bce1fe07f4bd88dbf2c874bfadf9f2e1`; a later
+download includes later days, so pass `--to 2026-12-17` to the backtest to compare.
+
+The constituent history is in
 `src/momentum/research/nifty500-membership.json`. `npm run momentum:membership` rebuilds it, but needs
 `pdftotext` and archived copies of NSE's `ind_nifty500list.csv` in `raw/lists/YYYY-MM-DD.csv`, for example
 from the Internet Archive.
@@ -309,11 +353,13 @@ Every decision is logged with a level and category: `startup`, `signal`, `entry`
 - `POST /api/controls/emergency-stop` `{ "reason": "...", "flatten": false }`: block new buys
   (`flatten: true` is an emergency exit: cancel the broker stop and sell now). Also settable
   with `EMERGENCY_STOP=true` (blocks buys only)
+- `POST /api/momentum/controls/halt` `{ "reason": "..." }`, `POST /api/momentum/controls/resume`: stop and resume the momentum strategy's orders
 - `POST /api/controls/resume`: clear the emergency stop (reconnecting Upstox does not)
 - `POST /api/controls/exit-position`: sell the whole position at market now
 - `GET /api/auth/login`, `GET /api/auth/callback`: Upstox OAuth
 - `GET /api/broker/reconcile`, `GET /api/broker/portfolio`
-- `GET /api/momentum/status`, `GET /api/momentum/backtest`: momentum dashboard data (read-only)
+- `GET /api/momentum/status`, `GET /api/momentum/backtest`: momentum dashboard data
+- `POST /api/session` (form field `password`), `POST /api/session/end`: log in and out when a password is set; `GET /api/health`: open health check
 
 ## Known limits
 
@@ -322,4 +368,4 @@ Every decision is logged with a level and category: `startup`, `signal`, `entry`
 - Any stop sells at the next available price: an opening gap fills below it.
 - The backtest fills entries at the open rather than inside the buy window, and assumes an
   intraday path from daily OHLC.
-- Protect the operator API (it has no authentication) and keep `.env` and `data/` private.
+- Keep `.env` and `data/` private: they hold the broker keys and the Upstox session.

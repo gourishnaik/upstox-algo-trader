@@ -1,18 +1,22 @@
 import { Injectable } from '@nestjs/common';
 import { addDays, istDate, istTime, isTradingDay, previousTradingDay } from '../core/calendar';
 import { Candle, QuoteSnapshot } from '../domain';
-import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, markToMarket, Quote, rebalance, sell } from './core/portfolio';
+import { adjustCloses, Announcement, cashEvents, DatedEvent, shareMultiple } from './core/corporate-actions';
+import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, Holding, ledgerFault, markToMarket, Quote, rebalance, sell } from './core/portfolio';
 import { alignSeries, rankStocks, StockSeries } from './core/ranking';
 import { lastRebalanceDate, nextRebalanceDate, nextTradingDay } from './core/schedule';
-import { MomentumMarketService } from './market.service';
+import { ActionFeed, MomentumMarketService } from './market.service';
 import { describeMomentumConfig, loadMomentumConfig, MomentumConfig } from './momentum.config';
 import { MomentumState, MomentumStore, StoredRanking } from './momentum.store';
 
 const MINUTE = 60000;
 /** Today's candle is looked for this long after the close. Upstox may publish it only overnight. */
 const SETTLE_MINUTES = 20;
-/** NSE price bands stop most one-day moves at 20%: a larger jump is doubted until it is explained. */
+/** NSE price bands stop most one-day moves at 20%: a larger one is checked against NSE's announcements. */
 const DOUBTFUL_JUMP = 0.25;
+/** Orders ready before the open count as filled at the open if the first quotes arrive within this time. */
+const OPEN_GRACE_MINUTES = 2;
+const PREOPEN_CHECK = '08:30';
 /** Sessions a doubtful price is left out of the valuation before it is accepted. */
 const DOUBT_SESSIONS = 3;
 const KEPT_REFERENCES = 10;
@@ -20,6 +24,10 @@ const KEPT_REFERENCES = 10;
 const DELISTED_AFTER = 20;
 const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 const dateOf = (c: Candle) => c.timestamp.slice(0, 10);
+
+const bars = (candles: readonly Candle[]) => candles.map(c => ({ date: dateOf(c), open: c.open, close: c.close, volume: c.volume }));
+/** Announcements of one share, found by symbol or, after a rename, by ISIN. */
+const announced = (feed: ActionFeed | undefined, symbol: string, key = ''): Announcement[] => (feed?.rows ?? []).filter(a => a.symbol === symbol || (!!a.isin && key.endsWith(a.isin)));
 
 /** Not a fault: the data will appear later. */
 class NotYet extends Error {}
@@ -58,13 +66,13 @@ export class MomentumEngine {
       const cfg = loadMomentumConfig();
       await this.refreshHolidays(clock());
       const completed = this.completedSession(clock(), cfg);
-      const settled = await this.attempt('valuation', clock(), 10, () => this.settle(completed, cfg));
+      const settled = await this.attempt('valuation', clock(), 10, () => this.settle(completed, cfg, clock()));
       const inSession = () => { const t = istTime(clock()); return isTradingDay(istDate(clock()), this.store.get().holidays) && t >= cfg.marketOpen && t < cfg.marketClose; };
       // Without an up-to-date valuation a plan could be built on holdings that missed a split; the
       // ranking itself does not depend on it, so it is prepared anyway and the orders wait.
       await this.attempt('ranking', clock(), inSession() ? 2 : 10, () => this.prepare(completed, inSession(), cfg, clock()));
       if (inSession()) await this.attempt('session', clock(), 0, () => this.trade(clock(), settled, cfg));
-      else if (!this.problems.size) this.activity = this.idleText();
+      else { this.beforeOpen(clock(), completed, cfg); if (!this.problems.size) this.activity = this.idleText(); }
     } catch (error) { this.problem('engine', (error as Error).message, true); } finally { this.busy = false; }
   }
 
@@ -84,7 +92,42 @@ export class MomentumEngine {
     this.problems.set(name, { message, fault });
     this.store.log(fault ? 'WARN' : 'INFO', `${name}: ${message}${fault ? ' (will be retried)' : ''}`);
   }
-  private say(message: string) { if (this.activity !== message) { this.activity = message; this.store.log('INFO', message); } }
+  private say(message: string, level: 'INFO' | 'WARN' = 'INFO') { if (this.activity !== message) { this.activity = message; this.store.log(level, message); } }
+  /** Announcements, or undefined with a visible problem when there are none recent enough. */
+  private async feed(now: Date) {
+    try { const feed = await this.market.actions(now); this.problems.delete('corporate actions'); return feed; } catch (error) { this.problem('corporate actions', (error as Error).message, true); return undefined; }
+  }
+
+  // ------------------------------------------------------------------ emergency halt
+
+  /** Why nothing may be executed right now, if so. */
+  haltReason() { return ['true', '1', 'yes', 'on'].includes((process.env.EMERGENCY_STOP || '').trim().toLowerCase()) ? 'EMERGENCY_STOP=true in .env' : this.store.get().halt?.reason; }
+  /** Stops every virtual order, purchases and sales alike. Rankings and valuation continue. */
+  halt(reason: string) {
+    this.store.transaction(x => { x.halt = { since: new Date().toISOString(), reason }; delete x.armed; });
+    this.store.log('ERROR', `Execution HALTED: ${reason}. No virtual order is executed until it is resumed`);
+  }
+  resume() {
+    if (!this.store.get().halt) return;
+    this.store.transaction(x => { delete x.halt; });
+    this.store.log('WARN', 'Execution resumed by the operator');
+  }
+
+  /**
+   * Before the open on a trading day: marks the orders as placed in time if they are ready and there
+   * is a login, and from 08:30 warns once if something still stands in their way.
+   */
+  private beforeOpen(now: Date, completed: string, cfg: MomentumConfig) {
+    const s = this.store.get(), date = istDate(now), time = istTime(now);
+    if (!isTradingDay(date, s.holidays) || time >= cfg.marketOpen) return;
+    const ready = s.plan?.status === 'PENDING' && s.plan.signalDate < date, exits = s.ledger.holdings.some(h => h.exitPending), scheduled = s.lastSignal && lastRebalanceDate(completed, cfg.rebalanceMonths, s.holidays);
+    const due = !s.lastSignal || (!!scheduled && scheduled > s.lastSignal), halted = this.haltReason(), connected = this.market.connected();
+    if ((ready || exits) && (ready || !due) && connected && !halted && s.armed !== date) this.store.transaction(x => { x.armed = date; });
+    if (time < PREOPEN_CHECK || !(due || exits) || this.doneToday.has(`${date}:preopen`)) return;
+    this.doneToday.add(`${date}:preopen`);
+    const missing = [halted && `execution is halted (${halted})`, !connected && `Upstox needs a login before ${cfg.marketOpen} (/api/auth/login), otherwise the orders miss the opening price`, due && !ready && `the ranking is not ready${this.problems.has('ranking') ? ` (${this.problems.get('ranking')!.message})` : ''}`].filter(Boolean);
+    if (missing.length) this.store.log('WARN', `Virtual orders are due at the open today, but ${missing.join('; ')}`);
+  }
 
   /** Last session whose close is final. */
   private completedSession(now: Date, cfg: MomentumConfig) {
@@ -105,19 +148,22 @@ export class MomentumEngine {
   // ------------------------------------------------------------------ 1. settle
 
   /** Marks every finished session that has not been valued yet, also after days offline. */
-  private async settle(completed: string, cfg: MomentumConfig) {
+  private async settle(completed: string, cfg: MomentumConfig, now: Date) {
     const s = this.store.get(), last = s.equity.at(-1)?.date;
     if (!last || last >= completed) return true;
     const holdings = s.ledger.holdings, from = addDays(s.references[holdings[0]?.symbol]?.[0]?.date ?? last, -45);
     const sessions = await this.market.sessions(from, completed);
     if (!sessions.length || sessions.at(-1)! < completed) throw new NotYet(`waiting for the daily candles of ${completed}`);
     const first = s.lastTradeDate && s.lastTradeDate > last ? s.lastTradeDate : addDays(last, 1), todo = sessions.filter(d => d >= first);
-    const series = await this.heldCandles(from, completed, true);
+    const series = await this.heldCandles(from, completed, true), feed = await this.feed(now), today = istDate(now);
+    const news = new Map(this.store.get().ledger.holdings.map(h => [h.symbol, announced(feed, h.symbol, this.store.get().instruments[h.symbol])]));
+    const events = new Map([...news].map(([symbol, list]) => [symbol, cashEvents(list, bars(series.get(symbol) ?? []), today)]));
     const marked = this.store.transaction(x => {
       this.applyActions(x, series, completed);
       for (const date of todo) {
+        for (const h of x.ledger.holdings) this.credit(x, h, events.get(h.symbol) ?? [], date);
         const closeOf = (symbol: string) => series.get(symbol)?.find(c => dateOf(c) === date)?.close;
-        const equity = markToMarket(x.ledger, symbol => this.believable(x, symbol, closeOf(symbol), date), date);
+        const equity = markToMarket(x.ledger, symbol => this.believable(x, symbol, closeOf(symbol), date, news.get(symbol) ?? [], feed), date);
         x.peakEquity = Math.max(x.peakEquity, equity);
         x.equity.push({ date, equity, cash: x.ledger.cash, drawdownPct: (1 - equity / x.peakEquity) * 100 });
         for (const h of applyProtections(x.ledger, date, cfg)) this.store.log('TRADE', `${h.symbol} will be sold at the next open. ${h.exitPending!.reason}`);
@@ -133,7 +179,7 @@ export class MomentumEngine {
       return x.equity.at(-1)!;
     });
     this.live.clear();
-    if (todo.length) this.store.log('INFO', `${marked.date}: portfolio ${marked.equity.toFixed(2)}, cash ${marked.cash.toFixed(2)}, drawdown ${marked.drawdownPct.toFixed(2)}%${todo.length > 1 ? ` (${todo.length} sessions valued)` : ''}`);
+    if (todo.length) this.store.log('INFO', `${marked.date}: portfolio ${marked.equity.toFixed(2)}, cash ${marked.cash.toFixed(2)}, drawdown ${marked.drawdownPct.toFixed(2)}%${todo.length > 1 ? ` (${todo.length} sessions valued)` : ''}`, 'summary');
     return true;
   }
 
@@ -184,15 +230,43 @@ export class MomentumEngine {
       if (candles.length) s.references[h.symbol] = candles.map(c => ({ date: dateOf(c), close: c.close }));
     }
   }
-  /** Leaves a doubtful close out of the valuation for a few sessions, until it is explained or persists. */
-  private believable(s: MomentumState, symbol: string, close: number | undefined, date: string) {
+  /** Credits dividends and the value of rights and demerged businesses, once each, to shares held before the ex-date. */
+  private credit(s: MomentumState, h: Holding, events: readonly DatedEvent[], upTo: string) {
+    const groups = new Map<string, DatedEvent[]>();
+    for (const e of events) if (e.date <= upTo && e.ex > h.entryDate) groups.set(`${e.ex}|${e.kind}`, [...(groups.get(`${e.ex}|${e.kind}`) ?? []), e]);
+    for (const [key, list] of groups) {
+      if (h.applied?.includes(key)) continue;
+      const cash = list.reduce((a, e) => a + e.cash, 0), priceFactor = list.reduce((a, e) => a * e.priceFactor, 1), what = { DIVIDEND: 'dividend', RIGHTS: 'value of the rights', DEMERGER: 'value of the demerged business' }[list[0].kind as 'DIVIDEND' | 'RIGHTS' | 'DEMERGER'];
+      const done = applyCorporateAction(s.ledger, h.symbol, { shareRatio: 1, cash, priceFactor }, h.lastPrice)!, text = `${h.symbol}: ${what}, ₹${cash.toFixed(2)} on ${done.before} shares = ₹${done.cash.toFixed(2)} credited (ex-date ${list[0].ex}: ${list.map(e => e.subject).join('; ')})`;
+      (h.applied ??= []).push(key);
+      s.corporateActions.push({ date: list[0].date, symbol: h.symbol, text }); this.store.log('TRADE', text);
+    }
+  }
+
+  /**
+   * Why a price of a holding cannot be taken at face value; undefined if it can. A fall counts at
+   * once when NSE's announcements of that day show no corporate action behind it: it is a real loss.
+   */
+  private doubt(h: Holding, price: number, date: string, news: readonly Announcement[], feed?: ActionFeed): { text: string; split?: boolean } | undefined {
+    const move = price / h.lastPrice, ratio = shareMultiple(news, h.lastPriceDate, date, true);
+    if (ratio !== 1 && Math.abs(Math.log(move)) > Math.abs(Math.log(move * ratio))) return { text: 'a split or bonus is not in the Upstox history yet', split: true };
+    if (Math.abs(move - 1) <= DOUBTFUL_JUMP || (move < 1 && feed && feed.asOf >= date)) return undefined;
+    return { text: `unexplained move from ${h.lastPrice.toFixed(2)} to ${price}` };
+  }
+  /** The close to value a holding at, or undefined to keep the previous price for now. */
+  private believable(s: MomentumState, symbol: string, close: number | undefined, date: string, news: readonly Announcement[], feed?: ActionFeed) {
     const h = s.ledger.holdings.find(x => x.symbol === symbol)!;
     if (!close) return undefined;
-    if (Math.abs(close / h.lastPrice - 1) <= DOUBTFUL_JUMP) { delete s.gaps[symbol]; return close; }
+    const doubt = this.doubt(h, close, date, news, feed), change = `${((close / h.lastPrice - 1) * 100).toFixed(0)}%`;
+    if (!doubt) {
+      delete s.gaps[symbol];
+      if (Math.abs(close / h.lastPrice - 1) > DOUBTFUL_JUMP) this.store.log('WARN', `${symbol} closed ${date} at ${close}, ${change} from ${h.lastPrice.toFixed(2)}. NSE lists no corporate action for it: counted as a real loss`);
+      return close;
+    }
     const seen = (s.gaps[symbol] ?? 0) + 1;
-    if (seen <= DOUBT_SESSIONS) { s.gaps[symbol] = seen; this.store.log('WARN', `${symbol} closed ${date} at ${close}, ${((close / h.lastPrice - 1) * 100).toFixed(0)}% from ${h.lastPrice.toFixed(2)}. Valued at the old price until this is explained (session ${seen} of ${DOUBT_SESSIONS})`); return undefined; }
+    if (doubt.split || seen <= DOUBT_SESSIONS) { s.gaps[symbol] = seen; this.store.log('WARN', `${symbol} closed ${date} at ${close}, ${change} from ${h.lastPrice.toFixed(2)}. Valued at the old price until this is explained: ${doubt.text} (session ${seen})`); return undefined; }
     delete s.gaps[symbol];
-    const text = `${symbol}: price change from ${h.lastPrice.toFixed(2)} to ${close} accepted. If it was a demerger, the shares of the new company are not in this portfolio`;
+    const text = `${symbol}: price change from ${h.lastPrice.toFixed(2)} to ${close} accepted without an explanation`;
     s.corporateActions.push({ date, symbol, text }); this.store.log('WARN', text);
     return close;
   }
@@ -237,6 +311,8 @@ export class MomentumEngine {
     const sessions = await this.market.sessions(from, signal);
     if (sessions.at(-1) !== signal) throw new NotYet(`waiting for the daily candles of ${signal}`);
     if (sessions.length <= span) throw new Error(`only ${sessions.length} sessions of index history, more than ${span} needed`);
+    // Upstox candles are not adjusted for demergers and rights. Ranking without NSE's list would misplace those stocks.
+    const feed = await this.market.actions(now), today = istDate(now);
     const universe = await this.market.universe(now);
     this.adoptRenames(universe.stocks);
     this.activity = `Ranking ${universe.stocks.length} stocks on the close of ${signal}`;
@@ -245,9 +321,10 @@ export class MomentumEngine {
     await Promise.all(Array.from({ length: 4 }, async () => {
       for (let stock = queue.shift(); stock; stock = queue.shift()) {
         try {
-          const candles = await this.market.candles(stock.key, from, signal), s = alignSeries(stock.symbol, sessions, candles.map(c => ({ date: dateOf(c), close: c.close, volume: c.volume })));
+          const candles = bars(await this.market.candles(stock.key, from, signal)), events = cashEvents(announced(feed, stock.symbol, stock.key), candles, today);
+          const s = alignSeries(stock.symbol, sessions, adjustCloses(candles.map(c => ({ ...c, turnover: c.close * (c.volume || 0) })), events));
           const jump = s.closes.findIndex((c, i) => i > 0 && c && s.closes[i - 1] && Math.abs(c / s.closes[i - 1]! - 1) > DOUBTFUL_JUMP);
-          if (jump > 0) warnings[stock.symbol] = `Moved ${((s.closes[jump]! / s.closes[jump - 1]! - 1) * 100).toFixed(0)}% on ${sessions[jump]}. Upstox does not adjust for demergers, so its score may be wrong`;
+          if (jump > 0) warnings[stock.symbol] = `Moved ${((s.closes[jump]! / s.closes[jump - 1]! - 1) * 100).toFixed(0)}% on ${sessions[jump]} with no corporate action listed by NSE`;
           series.push(s);
         } catch { failed.push(stock.symbol); }
       }
@@ -290,24 +367,27 @@ export class MomentumEngine {
     const held = s.ledger.holdings.map(h => h.symbol), orders = !!plan || s.ledger.holdings.some(h => h.exitPending);
     const symbols = [...new Set([...held, ...(plan?.selected.map(p => p.symbol) ?? [])])];
     if (!symbols.length) { this.activity = this.idleText(); return; }
-    if (!this.market.connected()) { this.say(`Upstox login needed (/api/auth/login)${orders ? ': planned virtual orders are waiting for prices' : ' for live prices'}`); return; }
+    if (!this.market.connected()) { this.say(`Upstox login needed (/api/auth/login)${orders ? ': planned virtual orders are waiting for prices' : ' for live prices'}`, orders ? 'WARN' : 'INFO'); return; }
 
     const raw = await this.market.quotes(symbols.map(x => s.instruments[x]).filter(Boolean)), quotes = new Map<string, QuoteSnapshot>();
     for (const symbol of symbols) if (orders && !raw[s.instruments[symbol]]) { const key = await this.newKey(symbol, date); if (key) Object.assign(raw, await this.market.quotes([key])); }
     for (const symbol of symbols) { const q = raw[this.store.get().instruments[symbol]]; if (q?.tradeTime && istDate(new Date(q.tradeTime)) === date) quotes.set(symbol, q); }
-    for (const symbol of held) { const q = quotes.get(symbol), h = s.ledger.holdings.find(x => x.symbol === symbol)!; if (q && Math.abs(q.price / h.lastPrice - 1) <= DOUBTFUL_JUMP) this.live.set(symbol, { price: q.price, at: q.tradeTime! }); }
+    const feed = held.length ? await this.feed(now) : undefined, news = (symbol: string) => announced(feed, symbol, this.store.get().instruments[symbol]);
+    // Today's splits, dividends and demergers come before anything is valued, sized or sold.
+    let checked = !held.length || this.doneToday.has(`${date}:actions`);
+    if (!checked && await this.attempt('opening actions', now, 2, () => this.openingActions(date, settled, quotes, feed))) { this.doneToday.add(`${date}:actions`); checked = true; }
+    for (const h of this.store.get().ledger.holdings) { const q = quotes.get(h.symbol); if (q && !this.doubt(h, q.price, date, news(h.symbol), feed)) this.live.set(h.symbol, { price: q.price, at: q.tradeTime! }); else this.live.delete(h.symbol); }
+    const halted = this.haltReason();
+    if (halted) { this.activity = `Execution is halted: ${halted}`; return; }
     if (!orders) { this.activity = this.idleText(); return; }
 
     if (s.attempt?.date !== date) this.store.transaction(x => { x.attempt = { date, at: now.toISOString() }; });
     const opened = minutesOf(cfg.marketOpen), firstTry = minutesOf(istTime(new Date(this.store.get().attempt!.at))), waited = minutesOf(istTime(now)) - Math.max(opened, firstTry), patient = waited < cfg.quoteWaitMinutes;
     if (!settled && patient) { this.say('Virtual orders are waiting for the valuation of the previous session'); return; }
-    // A split on the execution day must change the share count before anything is sized or sold.
-    if (held.length && !this.doneToday.has(`${date}:actions`)) {
-      const checked = await this.heldCandles(addDays(s.references[held[0]]?.[0]?.date ?? date, -30), addDays(date, -1), false).then(series => { this.store.transaction(x => this.applyActions(x, series, date)); return true; }).catch(() => false);
-      if (checked) this.doneToday.add(`${date}:actions`); else if (patient) { this.say('Virtual orders are waiting for the split check of the holdings'); return; }
-    }
+    if (!checked && patient) { this.say('Virtual orders are waiting for the corporate-action check of the holdings'); return; }
 
-    const atOpen = firstTry - opened <= cfg.openFillMinutes, selected = new Set(plan?.selected.map(p => p.symbol)), problems = new Map<string, string>(), usable = new Map<string, Quote>();
+    // Orders that were not ready with a login before the open could not have had the opening price.
+    const atOpen = this.store.get().armed === date && firstTry - opened <= OPEN_GRACE_MINUTES, selected = new Set(plan?.selected.map(p => p.symbol)), problems = new Map<string, string>(), usable = new Map<string, Quote>();
     for (const symbol of symbols) {
       const q = quotes.get(symbol), h = this.store.get().ledger.holdings.find(x => x.symbol === symbol);
       if (!q) { problems.set(symbol, 'no trade today'); continue; }
@@ -316,7 +396,7 @@ export class MomentumEngine {
       // A stock that was locked at its price limit could not have been traded at the open.
       const official = atOpen && q.open && !this.doneToday.has(wasBlocked) ? q.open : undefined, price = official ?? q.price;
       if (!official && (now.getTime() - Date.parse(q.tradeTime!)) / 1000 > cfg.maxQuoteAgeSeconds) { problems.set(symbol, 'last trade is too old'); continue; }
-      if (h && Math.abs(price / h.lastPrice - 1) > DOUBTFUL_JUMP) { problems.set(symbol, `unexplained move from ${h.lastPrice.toFixed(2)} to ${price}`); continue; }
+      const doubt = h && this.doubt(h, price, date, news(symbol), feed); if (doubt) { problems.set(symbol, doubt.text); continue; }
       usable.set(symbol, { price, source: official ? 'Opening price' : 'Last traded price (no fill at the open)', ...(blocked ? { blocked } : {}) });
       if (blocked && (blocked === 'BUY') === selected.has(symbol)) problems.set(symbol, 'locked at a price limit');
     }
@@ -328,9 +408,27 @@ export class MomentumEngine {
     this.execute(plan?.id, date, now, symbol => usable.get(symbol), quotes, cfg);
   }
 
+  /** Once per session, before the orders: splits Upstox has restated, and events whose ex-date is today. */
+  private async openingActions(date: string, settled: boolean, quotes: Map<string, QuoteSnapshot>, feed?: ActionFeed) {
+    const s = this.store.get(), series = await this.heldCandles(addDays(s.references[s.ledger.holdings[0].symbol]?.[0]?.date ?? date, -30), addDays(date, -1), false);
+    this.store.transaction(x => {
+      this.applyActions(x, series, date);
+      // Yesterday must be valued first, or its close would be compared with a price after the event.
+      if (settled) for (const h of x.ledger.holdings) {
+        const q = quotes.get(h.symbol), list = announced(feed, h.symbol, x.instruments[h.symbol]);
+        if (q?.open) this.credit(x, h, cashEvents(list, [...bars(series.get(h.symbol) ?? []), { date, open: q.open, close: q.price }], date), date);
+      }
+    });
+    if (!feed) throw new Error('NSE corporate actions unavailable');
+    if (!settled) throw new NotYet('the previous session is not valued yet');
+    const waiting = this.store.get().ledger.holdings.filter(h => !quotes.get(h.symbol)?.open && announced(feed, h.symbol, s.instruments[h.symbol]).some(a => a.ex === date)).map(h => h.symbol);
+    if (waiting.length) throw new NotYet(`no opening price yet for ${waiting.join(', ')}, which has a corporate action today`);
+  }
+
   /** Books the virtual orders. One transaction: either all of it is on disk or none of it happened. */
   private execute(planId: string | undefined, date: string, now: Date, quoteOf: (symbol: string) => Quote | undefined, quotes: Map<string, QuoteSnapshot>, cfg: MomentumConfig) {
-    const done = this.store.transaction(x => {
+    let fault: string | undefined;
+    const done = this.guarded(() => this.store.transaction(x => {
       let decisions: Decision[];
       const before = new Set(x.ledger.holdings.map(h => h.symbol));
       if (planId) {
@@ -344,10 +442,16 @@ export class MomentumEngine {
       for (const d of decisions) d.at = now.toISOString();
       x.decisions.push(...decisions); x.lastTradeDate = date;
       for (const h of x.ledger.holdings) if (!before.has(h.symbol)) { const q = quotes.get(h.symbol)!; x.references[h.symbol] = q.open ? [{ date, open: q.open }] : []; }
+      fault = ledgerFault(x.ledger); if (fault) throw new Error(fault);
       return decisions;
-    });
+    }), () => fault);
     for (const d of done) this.store.log('TRADE', `PAPER ${d.side} ${d.symbol} ${d.status}${d.status === 'FILLED' ? ` ${d.quantity} @ ${d.price!.toFixed(2)}, charges ${d.charges!.toFixed(2)}` : ''}. ${d.reason}`);
     this.activity = this.idleText();
+  }
+
+  /** An accounting fault discards the whole transaction and halts execution; any other error is retried as usual. */
+  private guarded<T>(job: () => T, fault: () => string | undefined) {
+    try { return job(); } catch (error) { if (fault()) this.halt(`virtual orders were discarded because ${fault()}`); throw error; }
   }
 
   // ------------------------------------------------------------------ dashboard
@@ -360,7 +464,8 @@ export class MomentumEngine {
     return { signalDate: signal, executionDate, provisional: !known(signal) || !known(executionDate) };
   }
   private idleText() {
-    const s = this.store.get(), next = this.nextDates();
+    const s = this.store.get(), next = this.nextDates(), halted = this.haltReason();
+    if (halted) return `Execution is halted: ${halted}`;
     if (s.plan?.status === 'PENDING') return `${s.plan.kind === 'INITIAL' ? 'Initial deployment' : 'Rebalance'} is ready and executes at the next session's open`;
     if (!s.lastSignal) return 'Preparing the initial deployment';
     return next ? `Holding until the rebalance after ${next.signalDate}` : 'Holding';
@@ -378,11 +483,11 @@ export class MomentumEngine {
     const value = holdings.reduce((a, h) => a + h.value, 0), equity = l.cash + value, invested = holdings.reduce((a, h) => a + h.cost, 0), peak = Math.max(s.peakEquity, equity), drawdown = (1 - equity / peak) * 100;
     const wins = l.trades.filter(t => t.netPnl > 0).length;
     return {
-      active: true, paperOnly: true, summary: describeMomentumConfig(cfg), activity: this.activity, problems: [...this.problems].map(([step, p]) => ({ step, ...p })), connected: this.market.connected(), autoStart: process.env.AUTO_START === 'true', today,
+      active: true, paperOnly: true, halt: this.haltReason() ? { reason: this.haltReason(), since: s.halt?.since, byConfig: !s.halt || this.haltReason() !== s.halt.reason } : undefined, summary: describeMomentumConfig(cfg), activity: this.activity, problems: [...this.problems].map(([step, p]) => ({ step, ...p })), connected: this.market.connected(), autoStart: process.env.AUTO_START === 'true', today,
       money: {
         initialCapital: l.initialCapital, cash: l.cash, equity, invested, holdingsValue: value, realizedNet: l.realizedNet, unrealized: value - invested, netProfit: equity - l.initialCapital, netProfitPct: (equity / l.initialCapital - 1) * 100,
         // Before brokerage, taxes and fees. Slippage is part of the fill prices and so of both figures.
-        grossProfit: equity - l.initialCapital + l.charges, charges: l.charges, slippage: l.slippage, drawdownPct: drawdown, maxDrawdownPct: Math.max(drawdown, ...s.equity.map(p => p.drawdownPct), 0),
+        grossProfit: equity - l.initialCapital + l.charges, charges: l.charges, slippage: l.slippage, dividends: l.income, drawdownPct: drawdown, maxDrawdownPct: Math.max(drawdown, ...s.equity.map(p => p.drawdownPct), 0),
       },
       trades: { completed: l.trades.length, wins, winRatePct: l.trades.length ? (wins / l.trades.length) * 100 : null, list: [...l.trades].reverse() },
       holdings, plan: s.plan, next: this.nextDates(now), lastSignal: s.lastSignal, decisions: [...s.decisions].reverse().slice(0, 300), corporateActions: [...s.corporateActions].reverse().slice(0, 50), equity: s.equity,

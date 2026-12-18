@@ -4,8 +4,8 @@ import { Dataset, DatasetStock } from './dataset';
 import { MembershipFile, parseRelease } from './membership';
 
 const cfg = (env: Record<string, string> = {}) => loadMomentumConfig({
-  STRATEGY: 'NIFTY500_MOMENTUM', MAX_STOCKS: '2', MOMENTUM_SHORT_PERIOD: '10', MOMENTUM_LONG_PERIOD: '20', VOLATILITY_PERIOD: '20',
-  MIN_VOLATILITY_OBSERVATIONS: '15', LIQUIDITY_PERIOD: '10', LIQUIDITY_MIN_OBSERVATIONS: '8', ...env,
+  STRATEGY: 'NIFTY500_MOMENTUM', MOMENTUM_MAX_STOCKS: '2', MOMENTUM_SHORT_PERIOD: '10', MOMENTUM_LONG_PERIOD: '20', MOMENTUM_VOLATILITY_PERIOD: '20',
+  MOMENTUM_MIN_VOLATILITY_OBSERVATIONS: '15', MOMENTUM_LIQUIDITY_PERIOD: '10', MOMENTUM_LIQUIDITY_MIN_OBSERVATIONS: '8', ...env,
 });
 const sessions = Array.from({ length: 700 }, (_, i) => new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10)).filter(d => ![0, 6].includes(new Date(`${d}T00:00:00Z`).getUTCDay()));
 const end = sessions[sessions.length - 1];
@@ -69,7 +69,7 @@ describe('momentum backtest', () => {
 
   it('protections are separate runs: the baseline is the same before and after', () => {
     const w = world(), engine = new MomentumBacktest(w.data, w.members), range = { from: '2024-06-03', to: end }, a = engine.run(cfg(), range);
-    const stops = engine.run(cfg({ TRAILING_STOP_ENABLED: 'true', TRAILING_STOP_PERCENT: '3' }), range);
+    const stops = engine.run(cfg({ MOMENTUM_TRAILING_STOP_ENABLED: 'true', MOMENTUM_TRAILING_STOP_PERCENT: '3' }), range);
     expect(stops.ledger.trades.some(t => t.exit === 'TRAILING_STOP')).toBe(true);
     expect(engine.run(cfg(), range)).toEqual(a); expect(a.ledger.trades.every(t => t.exit === 'REBALANCE_EXIT')).toBe(true);
   });

@@ -6,6 +6,7 @@ import { BrokerStopService } from './broker-stop.service';
 import { BrokerError } from './upstox.service';
 import { ExecutionService } from './execution.service';
 import { RiskService } from './risk.service';
+import { SchedulerService } from './scheduler.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
 
@@ -419,5 +420,39 @@ describe('live order execution', () => {
     strategy.applyFill(order); // idempotent
     expect(strategy.position()!.quantity).toBe(6);
     expect(store.book().portfolio.cash).toBeCloseTo(100000 - 6 * 291 - 23.6, 6);
+  });
+});
+
+describe('a position left behind when the strategy is switched off', () => {
+  const GOLD = 'MCX_FO|578631', now = new Date('2026-12-21T18:00:00+05:30');
+  function leftover(quote: () => any, token: () => string | undefined = () => 'token') {
+    Object.assign(process.env, { STRATEGY: 'NIFTY500_MOMENTUM', SLIPPAGE_PERCENT: '0.05', AUTO_START: 'true' }); delete process.env.PAPER_INITIAL_BALANCE;
+    const upstox = { token: jest.fn(token), quotes: jest.fn(async () => ({ [GOLD]: quote() })), placeOrder: jest.fn() };
+    const parts = build(new StoreService(), upstox);
+    parts.store.updateBook(b => { b.portfolio.cash = 66639.4977; b.portfolio.configuredCapital = 130000; b.positions = [{ id: 'gold', strategy: 'MA_TREND', symbol: 'GOLDPETAL', instrumentKey: GOLD, contractExpiry: '2026-12-31', status: 'OPEN', quantity: 5, entryQuantity: 5, entryPrice: 12642.318, entryDate: '2026-12-15', entryTime: '2026-12-15T11:29:01.563Z', signalDate: 'MANUAL', entryCharges: 38.31, plannedRisk: 3160, initialStop: 12010.2, highestPrice: 12650, trailingActive: false, effectiveStop: 12010.2, lastPrice: 12642 } as any]; });
+    return { ...parts, upstox, scheduler: new SchedulerService(parts.store, upstox as any, parts.marketData, parts.strategy, parts.risk, parts.execution, parts.brokerStop) };
+  }
+
+  it('is sold once at a live price, with futures charges, and stays in the history', async () => {
+    const { store, scheduler, upstox, strategy } = leftover(() => ({ price: 12700, tradeTime: '2026-12-21T17:59:30+05:30' }));
+    await scheduler.retire(now); await scheduler.retire(now);
+    const book = store.book(), sells = book.orders.filter(o => o.side === 'SELL'), fill = 12700 * 0.9995, turnover = fill * 5;
+    expect(strategy.position()).toBeUndefined(); expect(sells).toHaveLength(1); expect(upstox.placeOrder).not.toHaveBeenCalled();
+    const charges = 30 + turnover * 0.0001 + turnover * 0.000021 + turnover * 0.000001 + 0.18 * (30 + turnover * 0.000022);
+    expect(sells[0].charges).toBeCloseTo(charges, 1); expect(book.portfolio.cash).toBeCloseTo(66639.4977 + turnover - sells[0].charges!, 4);
+    expect(book.positions[0]).toMatchObject({ id: 'gold', status: 'CLOSED', exitReason: 'STRATEGY_OFF' });
+  });
+
+  it.each<[string, () => any, () => string | undefined]>([
+    ['without a login', () => ({ price: 12700, tradeTime: '2026-12-21T17:59:30+05:30' }), () => undefined],
+    ['at a price from before the market closed', () => ({ price: 12700, tradeTime: '2026-12-18T23:29:00+05:30' }), () => 'token'],
+    ['without a price', () => undefined, () => 'token'],
+  ])('is not sold %s', async (_name, quote, token) => {
+    const { scheduler, strategy, store } = leftover(quote, token);
+    await scheduler.retire(now); expect(strategy.position()?.quantity).toBe(5); expect(store.book().orders).toHaveLength(0);
+  });
+
+  it('cannot be followed by a new purchase', async () => {
+    const { strategy } = leftover(() => undefined); await expect(strategy.manualPaperEntry(now)).rejects.toThrow(/off/);
   });
 });
