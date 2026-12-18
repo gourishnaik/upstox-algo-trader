@@ -71,7 +71,7 @@ function renderStatus(d){
   if(blind)$('outage').innerHTML=`<strong>No usable price for ${fn(Math.round(m.blindSeconds))} s.</strong> The engine cannot check its stop at ${fn(p.effectiveStop)}. ${escapeHtml(m.protection||'')}`;
 
   const unreal=p?((p.lastPrice||p.entryPrice)-p.entryPrice)*p.quantity:0,ex=d.exitEstimate,net=p?(ex?ex.netPnl:unreal-p.entryCharges):0;
-  const exitCosts=ex?`${fm(p.entryCharges+ex.sellCharges)} charges + ${fm(ex.slippage)} slippage`:`${fm(p.entryCharges)} buy charges`;
+  const exitCosts=ex?`${fm(p.entryCharges+ex.sellCharges)} charges + ${fm(ex.slippage)} slippage`:`${fm(p?.entryCharges)} buy charges`;
   const closedCharges=d.portfolio.totalCharges-(p?.entryCharges||0);
   $('metrics').innerHTML=[
     metric('Strategy equity',fm0(d.equity),`Capital ${fm0(d.portfolio.configuredCapital)} · peak ${fm0(d.portfolio.peakEquity)}`),
