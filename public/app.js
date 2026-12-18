@@ -61,7 +61,7 @@ function renderStatus(d){
   const price=d.market.etf?.price;
   $('gate').textContent=p?`Holding ${fn(p.quantity)} ${p.symbol}`:stopped?'Emergency stop: entries blocked':!d.gate.allowed?'Entries blocked by risk limits':`Watching ${c.symbol} for a buy signal`;
   $('auth').textContent=!connected?'Connect Upstox: market data, monitoring and orders need a live session.':!d.autoStart?'AUTO_START is off: nothing is monitored or traded.':p?`Stop ${fn(p.effectiveStop)}${p.trailingActive?' (trailing)':''}${p.target!=null?` · target ${fn(p.target)}`:''} · monitored every few seconds during market hours`:d.entryBlockers.length?d.entryBlockers[0]:`A buy is allowed in the ${c.buyWindow} window.`;
-  if(d.strategies&&!d.strategies.includes('MA_TREND')){$('gate').textContent='MA trend strategy is switched off';$('auth').textContent='STRATEGY does not include MA_TREND. The Nifty 500 Momentum dashboard is under Momentum.'}
+  if(d.strategies&&!d.strategies.includes('MA_TREND')){$('gate').textContent='MA trend strategy is switched off';$('auth').textContent='STRATEGY does not include MA_TREND. Add it in .env and restart to switch it on.'}
   $('connect').hidden=connected;
   $('stopButton').hidden=d.portfolio.emergencyStop;
   $('resumeButton').hidden=!d.portfolio.emergencyStop;

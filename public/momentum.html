@@ -23,7 +23,6 @@
       <button class="view-tab" type="button" data-view="ranking">Rankings</button>
       <button class="view-tab" type="button" data-view="history">History</button>
       <button class="view-tab" type="button" data-view="backtest">Backtest</button>
-      <a class="view-tab" href="/">MA trend</a>
     </nav>
     <div class="top-status">
       <span id="connection" class="status-badge"><i></i>Checking</span>
@@ -32,6 +31,7 @@
   </header>
 
   <main>
+    <nav id="strategies" class="strategies" data-current="/momentum.html" aria-label="Strategies"></nav>
     <section class="command-card" aria-labelledby="activity">
       <div>
         <span class="eyebrow">Engine status</span>
@@ -73,5 +73,6 @@
 
   <footer><span>Nifty 500 Momentum Rotation · long only, cash only, whole shares</span><span>Simulated portfolio. This strategy cannot send orders to Upstox.</span></footer>
   <script src="/momentum.js"></script>
+  <script src="/strategies.js"></script>
 </body>
 </html>

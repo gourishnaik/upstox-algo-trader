@@ -21,7 +21,6 @@
       <button class="view-tab active" type="button" data-view="strategy" aria-selected="true">Strategy</button>
       <button class="view-tab" type="button" data-view="activity" aria-selected="false">Activity</button>
       <button class="view-tab" type="button" data-view="backtest" aria-selected="false">Backtest</button>
-      <a class="view-tab" href="/momentum.html" style="text-decoration:none;white-space:nowrap">Momentum</a>
     </nav>
     <div class="top-status">
       <span id="connectionBadge" class="status-badge"><i></i>Checking broker</span>
@@ -31,6 +30,7 @@
   </header>
 
   <main>
+    <nav id="strategies" class="strategies" data-current="/" aria-label="Strategies"></nav>
     <section class="command-card" aria-labelledby="gate">
       <div>
         <span class="eyebrow">Strategy status</span>
@@ -82,8 +82,9 @@
     </section>
   </main>
 
-  <footer><span>Conservative EMA 20/50/200 trend-following · one position · long only, no leverage</span><span>Real orders require TRADING_MODE=LIVE and the live confirmation lock.</span></footer>
+  <footer><span>Conservative EMA 20/50/200 trend-following · one position · long only, no leverage</span><span>Real orders require TRADING_MODE=LIVE, the live confirmation and LIVE_TRADING_ENABLED not false.</span></footer>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/app.js"></script>
+  <script src="/strategies.js"></script>
 </body>
 </html>

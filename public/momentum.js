@@ -53,16 +53,22 @@ function chartBlock(host,title){const h=document.createElement('p');h.className=
 
 // ------------------------------------------------------------------ live portfolio
 
+/** One line on what the engine is doing; the notices below carry the details. */
+function headline(d){
+  if(d.problems.some(x=>x.fault))return d.holdings.length?'Holding, with a data problem':'Waiting for market data';
+  if(d.activity!=='Starting')return d.activity;
+  return d.holdings.length?'Holding':d.problems.length?'Waiting for the latest candles to rank the Nifty 500':'Preparing the first ranking';
+}
 function renderStatus(d){
   state.data=d;const view=state.view!=='backtest';
   $('content').hidden=!d.active||!view;$('connection').hidden=!d.active;
   if(!d.active){$('activity').textContent='This strategy is switched off';$('next').textContent=d.message||'';$('notices').innerHTML='';return}
   $('connection').classList.toggle('connected',d.connected);$('connection').innerHTML=`<i></i>${d.connected?'Upstox connected':'Upstox login needed'}`;$('connect').hidden=d.connected;
-  $('activity').textContent=d.autoStart?d.activity:'The engine is off: AUTO_START is not true';
+  $('activity').textContent=!d.autoStart?'The engine is off: AUTO_START is not true':headline(d);
   const p=d.plan?.status==='PENDING'?d.plan:null;
-  $('next').textContent=p?`Ready to trade on the ranking of ${day(p.signalDate)}: ${p.selected.map(s=>s.symbol).join(', ')}`:d.next?`Next rebalance: ranking after the close of ${day(d.next.signalDate)}, virtual orders at the open of ${day(d.next.executionDate)}${d.next.provisional?' (holidays for that year not published yet)':''}`:'';
+  $('next').textContent=p?`Ready to trade on the ranking of ${day(p.signalDate)}: ${p.selected.map(s=>s.symbol).join(', ')}`:d.next?`${d.lastSignal?'':'The first virtual purchases follow at the open after this ranking. '}Next rebalance: ranking after the close of ${day(d.next.signalDate)}, virtual orders at the open of ${day(d.next.executionDate)}${d.next.provisional?' (holidays for that year not published yet)':''}`:'';
   $('updated').textContent=`Updated ${new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`;
-  $('notices').innerHTML=d.problems.map(x=>`<p class="notice ${x.fault?'':'info'}">${esc(x.fault?`Problem (${x.step}): ${x.message}. The engine keeps trying.`:x.message[0].toUpperCase()+x.message.slice(1))}</p>`).join('');
+  $('notices').innerHTML=d.problems.map(x=>`<p class="notice ${x.fault?'':'info'}">${esc(x.fault?`Problem (${x.step}): ${x.message}. The engine keeps trying.`:`${x.message[0].toUpperCase()}${x.message.slice(1).replace(/\d{4}-\d\d-\d\d/g,day)}${/candle/.test(x.message)?". Upstox usually publishes them overnight.":"."}`)}</p>`).join('');
 
   const m=d.money,t=d.trades;
   $('metrics').innerHTML=[
