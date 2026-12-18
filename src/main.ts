@@ -5,7 +5,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { AppModule } from './app.module';
 import { configuredCapital, loadConfig } from './config';
-import { loadMomentumConfig, NIFTY500_MOMENTUM, strategyActive } from './momentum/momentum.config';
+import { loadMomentumConfig, MA_TREND, NIFTY500_MOMENTUM, strategyActive } from './momentum/momentum.config';
 
 async function bootstrap() {
   // ConfigModule loads .env during module init; load it first so validation sees the same values.
@@ -17,9 +17,10 @@ async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.enableCors();
   app.enableShutdownHooks();
-  app.useStaticAssets(join(process.cwd(), 'public'));
+  // The home page belongs to the MA trend strategy while it runs, otherwise to the momentum strategy.
+  app.useStaticAssets(join(process.cwd(), 'public'), { index: strategyActive(MA_TREND) ? 'index.html' : 'momentum.html' });
   const port = Number(process.env.PORT || 4300);
   await app.listen(port);
-  console.log(`MA trend dashboard: http://localhost:${port}`);
+  console.log(`Dashboard: http://localhost:${port}`);
 }
 bootstrap().catch(error => { console.error(error instanceof Error ? error.message : error); process.exit(1); });

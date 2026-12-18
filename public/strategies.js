@@ -26,7 +26,9 @@
       detail:d.plan?.status==='PENDING'?`${d.plan.kind==='INITIAL'?'First purchases':'Rebalance'} ready for the next open${d.connected?'':' · log in first'}`:n?`Holding ${n} stocks`:'Waiting for the first ranking'});
   }
   async function refresh(){
-    try{const [a,b]=await Promise.all([get('/api/status'),get('/api/momentum/status')]);host.replaceChildren(ma(a),momentum(b));host.classList.remove('stale')}
+    try{const [a,b]=await Promise.all([get('/api/status'),get('/api/momentum/status')]);
+      // With one strategy running there is nothing to switch to.
+      host.hidden=(a.strategies||[]).length<2;host.replaceChildren(ma(a),momentum(b));host.classList.remove('stale')}
     catch{host.classList.add('stale')}
   }
   refresh();setInterval(()=>{if(!document.hidden)refresh()},15000);

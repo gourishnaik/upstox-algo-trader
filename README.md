@@ -178,7 +178,8 @@ Proxy data, not MCX contract history.
 
 Holds the 10 strongest Nifty 500 stocks by volatility-adjusted momentum and reviews them twice a
 year. Switch it on with `STRATEGY=NIFTY500_MOMENTUM`, or `MA_TREND,NIFTY500_MOMENTUM` to run both;
-`AUTO_START=true` is needed as well. Dashboard: <http://localhost:4300/momentum.html>.
+`AUTO_START=true` is needed as well. Dashboard: <http://localhost:4300/momentum.html>, which is also the
+home page while MA trend is off.
 
 **It cannot trade with real money.** The engine only has access to a market-data service without
 order methods, it refuses to start with `TRADING_MODE=LIVE` or `LIVE_TRADING_ENABLED=true`, and
