@@ -5,6 +5,7 @@ import { configuredCapital, describeConfig, loadConfig } from './config';
 import { istDate } from './core/calendar';
 import { BacktestResult, runBacktest } from './backtest/backtest';
 import { loadStrategyHistory } from './backtest/strategy-history';
+import { MA_TREND, strategyActive } from './momentum/momentum.config';
 import { StoreService } from './store.service';
 
 export interface StrategyBacktest {
@@ -39,6 +40,7 @@ export class BacktestService implements OnModuleInit {
   }
 
   onModuleInit() {
+    if (!strategyActive(MA_TREND)) return;
     try { if (existsSync(this.file)) this.latest = JSON.parse(readFileSync(this.file, 'utf8')); } catch { /* re-run below */ }
     void this.ensure();
   }
@@ -51,6 +53,7 @@ export class BacktestService implements OnModuleInit {
   }
 
   ensure() {
+    if (!strategyActive(MA_TREND)) return Promise.resolve(undefined);
     if (this.latest?.fingerprint === this.fingerprint()) return Promise.resolve(this.latest);
     if (!this.running) this.running = this.run().finally(() => { this.running = undefined; });
     return this.running;

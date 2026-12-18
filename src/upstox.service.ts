@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { parseUpstoxCandles } from './backtest/history';
+import { LIVE_CONFIRMATION_PHRASE } from './config';
 import { Candle, QuoteSnapshot, Side } from './domain';
 import { StoreService } from './store.service';
 
@@ -46,10 +47,25 @@ export class UpstoxService {
     return data;
   }
 
+  /**
+   * Last line of defence against real orders: every request that is not a GET creates, changes or
+   * cancels an order and is refused here unless live trading is on. PAPER never gets through.
+   * LIVE needs the confirmation phrase, and LIVE_TRADING_ENABLED=false switches it off too; an
+   * order that already rests at the broker can still be cancelled in LIVE.
+   */
+  static assertOrdersAllowed(method: string, env: NodeJS.ProcessEnv = process.env) {
+    if ((env.TRADING_MODE || 'PAPER').trim().toUpperCase() !== 'LIVE') throw new BrokerError('Blocked: paper trading never sends orders to the broker', 403);
+    if (method === 'DELETE') return;
+    if (['false', '0', 'no', 'off'].includes((env.LIVE_TRADING_ENABLED || '').trim().toLowerCase())) throw new BrokerError('Blocked: LIVE_TRADING_ENABLED is false', 403);
+    if ((env.LIVE_TRADING_CONFIRMATION || '').trim() !== LIVE_CONFIRMATION_PHRASE) throw new BrokerError('Blocked: LIVE_TRADING_CONFIRMATION is not set', 403);
+  }
+
   private async api(path: string, init: RequestInit = {}, base = this.base) {
+    const method = String(init.method || 'GET').toUpperCase();
+    if (method !== 'GET') UpstoxService.assertOrdersAllowed(method);
     const token = this.token();
     if (!token) throw new BrokerError('Upstox is not authenticated', 401);
-    const method = String(init.method || 'GET').toUpperCase(), attempts = method === 'GET' ? 3 : 1;
+    const attempts = method === 'GET' ? 3 : 1;
     let last: Error | undefined;
     for (let attempt = 0; attempt < attempts; attempt++) {
       try {

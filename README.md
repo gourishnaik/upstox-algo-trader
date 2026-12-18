@@ -32,6 +32,8 @@ limits or the emergency stop.
 Profits, losses and every charge flow into strategy cash, and the next position is sized from
 the updated equity (compounding).
 
+The app can also run a second, paper-only strategy: [Nifty 500 Momentum Rotation](#nifty-500-momentum-rotation-paper-only).
+
 ## Quick start (paper)
 
 ```bash
@@ -59,7 +61,7 @@ docker compose exec trader npm run backtest
 | --- | --- | --- |
 | Backtest | `npm run backtest -- [--from 2016-01-01] [--to 2026-12-12] [--capital 100000] [--refresh] [--etf-csv f --index-csv f]` | none |
 | Paper | `TRADING_MODE=PAPER` (default) | simulated at the live price ± `SLIPPAGE_PERCENT`, modelled charges |
-| Live | `TRADING_MODE=LIVE` **and** `LIVE_TRADING_CONFIRMATION=I_UNDERSTAND_LIVE_ORDERS` | real Upstox delivery market orders |
+| Live | `TRADING_MODE=LIVE` **and** `LIVE_TRADING_CONFIRMATION=I_UNDERSTAND_LIVE_ORDERS`, with `LIVE_TRADING_ENABLED` not `false` | real Upstox delivery market orders |
 
 Paper and live keep separate books (cash, positions, orders) in `data/state.json`, so
 switching modes never mixes simulated and real trades. Capital: `PAPER_INITIAL_BALANCE` /
@@ -172,6 +174,81 @@ About two trades a year, so the profit factors behind these numbers rest on few 
 combination was picked after the one-change-at-a-time results for both periods were seen.
 Proxy data, not MCX contract history.
 
+## Nifty 500 Momentum Rotation (paper only)
+
+Holds the 10 strongest Nifty 500 stocks by volatility-adjusted momentum and reviews them twice a
+year. Switch it on with `STRATEGY=NIFTY500_MOMENTUM`, or `MA_TREND,NIFTY500_MOMENTUM` to run both;
+`AUTO_START=true` is needed as well. Dashboard: <http://localhost:4300/momentum.html>.
+
+**It cannot trade with real money.** The engine only has access to a market-data service without
+order methods, it refuses to start with `TRADING_MODE=LIVE` or `LIVE_TRADING_ENABLED=true`, and
+`UpstoxService` blocks every order request unless live trading is fully unlocked.
+
+| Rule | Value |
+| --- | --- |
+| Score | 50% Z-score of the 126-session return and 50% of the 252-session return, each divided by annualised volatility (252 daily log returns) |
+| Left out | Too little history; the 10% of stocks with the lowest average daily turnover over 126 sessions |
+| Portfolio | Top 10, equal weight of the whole equity, whole shares, cash only |
+| First purchase | At the open after the latest completed candle |
+| Rebalance | Ranked after the last session of June and December, traded at the next open, sells before buys |
+| Stops, targets, filters | None. Optional stop-loss, trailing stop, profit target and portfolio drawdown limit are off |
+
+How the engine behaves:
+
+- **Prices.** Orders fill at the official opening price plus slippage and Upstox delivery charges.
+  If there were no quotes within 15 minutes of the open, for example because of a late login, the
+  last traded price is used and shown as such. A stock without a quote for 30 minutes is skipped with the reason. A
+  stock locked at its price limit is not bought (or sold).
+- **Login.** Quotes need the daily Upstox login, so connect before 09:15 on rebalance days. Rankings
+  and daily valuation work without it.
+- **Candles.** Upstox publishes a day's candle overnight, so the ranking of 31 December appears in
+  the early hours of the next day. The app has to be running between then and the open, or it catches up later.
+- **State.** `data/momentum-state.json` has its own cash and history. Each rebalance is written in one
+  step and has a fixed id, so a restart or a second process cannot repeat it. To start again, stop
+  the app and move the file away.
+- **Splits and bonuses** are recognised when Upstox restates past candles. A jump above 25% without
+  such an explanation is left out of the valuation for three sessions, then accepted.
+
+Limits of the paper engine: ordinary dividends are not credited (about 1% a year in the backtest);
+Upstox candles are not adjusted for demergers, so affected stocks are marked in the ranking and a
+spun-off company is not added to the portfolio.
+
+### Backtest
+
+Point-in-time constituents, rebuilt from 19 archived lists and NSE's index-change announcements;
+NSE bhavcopies including companies delisted since; adjusted for splits, bonuses, rights and
+demergers; dividends credited; all charges and 0.05% slippage included. ₹1,00,000 up to 17 December 2026:
+
+| | Strategy CAGR | Max drawdown | Nifty 500 TRI | Nifty500 Momentum 50 TRI |
+| --- | --- | --- | --- | --- |
+| 1 year | 24.5% | 14.7% | 3.2% | 6.7% |
+| 5 years | 15.0% | 35.9% | 11.5% | 11.7% |
+| 10 years | 26.2% | 39.9% | 14.4% | 19.7% |
+
+It trailed the Nifty 500 in 2018, 2022 and 2025. Moving the start date by up to 23 months gives a
+10-year CAGR between 20.0% and 28.5%. Up to 35 constituents are uncertain before 2019, at most 8 from
+December 2020; leaving them out gives 25.1%.
+
+| 10 years, one protection at a time | CAGR | Max drawdown |
+| --- | --- | --- |
+| None (the strategy) | 26.2% | 39.9% |
+| Stop-loss 15% | 16.6% | 43.1% |
+| Trailing stop 20% | 18.8% | 40.0% |
+| Profit target 50% | 17.5% | 36.4% |
+| Portfolio drawdown limit 15% | 21.3% | 32.2% |
+
+```bash
+npm run momentum:download     # raw NSE data into data/momentum/raw (about 500 MB)
+npm run momentum:dataset      # builds data/momentum/dataset.json
+npm run momentum:backtest     # results above, also shown on the dashboard
+npm run momentum:replay       # runs the paper engine itself through past sessions and compares
+```
+
+The replay of 2016-2026 placed the same 373 orders as the backtest. The constituent history is in
+`src/momentum/research/nifty500-membership.json`. `npm run momentum:membership` rebuilds it, but needs
+`pdftotext` and archived copies of NSE's `ind_nifty500list.csv` in `raw/lists/YYYY-MM-DD.csv`, for example
+from the Internet Archive.
+
 ## Reliability
 
 - **Restarts**: state is written atomically after every change. The open position keeps its
@@ -235,6 +312,7 @@ Every decision is logged with a level and category: `startup`, `signal`, `entry`
 - `POST /api/controls/exit-position`: sell the whole position at market now
 - `GET /api/auth/login`, `GET /api/auth/callback`: Upstox OAuth
 - `GET /api/broker/reconcile`, `GET /api/broker/portfolio`
+- `GET /api/momentum/status`, `GET /api/momentum/backtest`: momentum dashboard data (read-only)
 
 ## Known limits
 

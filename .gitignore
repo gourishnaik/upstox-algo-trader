@@ -3,6 +3,8 @@ dist/
 .env
 data/*.json
 data/*.lock
+data/*.json.bak
+data/momentum/
 data/history/
 data/logs/
 data/reports/

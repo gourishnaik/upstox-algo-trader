@@ -7,6 +7,7 @@ import { describeConfig, loadConfig, ORDER_TAG_PREFIX } from './config';
 import { istDate, istTime, isTradingDay } from './core/calendar';
 import { ExecutionService, isFinal } from './execution.service';
 import { MarketDataService } from './market-data.service';
+import { MA_TREND, strategyActive } from './momentum/momentum.config';
 import { isManaged, RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
@@ -35,6 +36,11 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     const cfg = loadConfig();
+    if (!strategyActive(MA_TREND)) {
+      const open = this.risk.openPosition();
+      this.store.log(open ? 'WARN' : 'INFO', 'startup', `MA trend strategy is off (STRATEGY=${process.env.STRATEGY})${open ? `: its open position of ${open.quantity} ${open.symbol} is NOT monitored` : ''}`);
+      return;
+    }
     this.store.log('INFO', 'startup', `Conservative MA trend strategy: ${describeConfig(cfg)}`);
     if (cfg.mode === 'LIVE' && !cfg.liveConfirmed) this.store.log('WARN', 'startup', 'TRADING_MODE=LIVE but LIVE_TRADING_CONFIRMATION is not set: no real orders will be placed');
     const p = this.risk.openPosition();

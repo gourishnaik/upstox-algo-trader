@@ -8,6 +8,7 @@ import { istDate } from './core/calendar';
 import { estimateCharges } from './core/charges';
 import { LogLevel } from './domain';
 import { MarketDataService } from './market-data.service';
+import { activeStrategies } from './momentum/momentum.config';
 import { RiskService } from './risk.service';
 import { StoreService } from './store.service';
 import { StrategyService } from './strategy.service';
@@ -44,6 +45,7 @@ export class AppController {
       exitEstimate = { fill, slippage: (last - fill) * q, sellCharges, netPnl: (fill - position.entryPrice) * q - position.entryCharges - sellCharges };
     }
     return {
+      strategies: activeStrategies(),
       mode: cfg.mode, liveConfirmed: cfg.liveConfirmed, authenticated: !!this.upstox.token(), autoStart: process.env.AUTO_START === 'true',
       config: {
         summary: describeConfig(cfg), symbol: cfg.symbol, instrumentKey: key, indexInstrumentKey: this.marketData.indexKey(), indexSelf: cfg.indexSelf, exchange: cfg.exchange, contract: s.contract,

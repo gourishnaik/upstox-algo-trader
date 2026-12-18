@@ -12,7 +12,12 @@
     "backtest": "ts-node --transpile-only src/backtest/cli.ts",
     "backtest:prod": "node dist/backtest/cli.js",
     "backtest:sweep": "ts-node --transpile-only src/backtest/sweep.ts",
-    "backtest:compare": "ts-node --transpile-only src/backtest/compare.ts"
+    "backtest:compare": "ts-node --transpile-only src/backtest/compare.ts",
+    "momentum:download": "ts-node --transpile-only src/momentum/research/download.ts",
+    "momentum:membership": "ts-node --transpile-only src/momentum/research/membership.ts",
+    "momentum:dataset": "ts-node --transpile-only src/momentum/research/dataset.ts",
+    "momentum:backtest": "ts-node --transpile-only src/momentum/research/cli.ts",
+    "momentum:replay": "ts-node --transpile-only src/momentum/research/replay.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",

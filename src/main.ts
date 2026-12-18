@@ -5,6 +5,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { AppModule } from './app.module';
 import { configuredCapital, loadConfig } from './config';
+import { loadMomentumConfig, NIFTY500_MOMENTUM, strategyActive } from './momentum/momentum.config';
 
 async function bootstrap() {
   // ConfigModule loads .env during module init; load it first so validation sees the same values.
@@ -12,6 +13,7 @@ async function bootstrap() {
   // Fail fast on bad configuration instead of trading with a silently defaulted value.
   loadConfig();
   configuredCapital();
+  if (strategyActive(NIFTY500_MOMENTUM)) loadMomentumConfig();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.enableCors();
   app.enableShutdownHooks();
