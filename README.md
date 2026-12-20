@@ -68,7 +68,8 @@ Start-ScheduledTask UpstoxAlgoTraderPaper     # Stop-ScheduledTask stops the tra
 ```
 
 It starts the trader again if it ends, makes Windows warn before a shutdown or restart, and opens the
-Upstox login after start-up only when the saved session has expired. The warning cannot stop a forced shutdown,
+Upstox login only when there is no valid session: after start-up, when it expires at 03:30 IST, and again at
+08:30 IST on weekdays if nobody has signed in. The warning cannot stop a forced shutdown,
 a power cut or holding the power button. The trader starts when you sign in to Windows, not before.
 
 ## Access, alerts and backups

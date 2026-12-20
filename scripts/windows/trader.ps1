@@ -1,7 +1,8 @@
 # Runs the trader on Windows without Docker. Started at sign-in by the task that install-startup.ps1 creates.
 #  - starts dist/main.js and starts it again 10 seconds after it ends
 #  - makes Windows warn before a shutdown, restart or sign-out ("Shut down anyway" still works)
-#  - opens the Upstox login once after start-up, only if the saved session is missing or expired
+#  - opens the Upstox login when there is no valid session: after start-up, when it expires (daily 03:30 IST),
+#    and again at 08:30 IST on weekdays if nobody has signed in by then
 # Ending this script ends the trader with it (job object), so stopping the task is enough.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot)
@@ -66,7 +67,8 @@ public static class KillWithParent {
 
 $script:trader = $null
 $script:startAt = Get-Date
-$script:loginHandled = $false
+$script:askedIn = $null
+$script:nextLoginCheck = Get-Date
 
 function Start-Trader {
   $script:trader = Start-Process -FilePath $node -ArgumentList 'dist/main.js' -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardError 'data\logs\launcher-error.log' -PassThru
@@ -76,19 +78,31 @@ function Test-Online {
   $client = New-Object Net.Sockets.TcpClient
   try { return $client.ConnectAsync('api.upstox.com', 443).Wait(2000) } catch { return $false } finally { $client.Close() }
 }
-# Waits for the trader and the internet, then asks for the login (with OTP) only when it is needed.
+# The login is asked for once per slot. Slots start at 03:30 IST, and on weekdays also at 08:30 IST.
+function Get-LoginSlot([datetime]$utc) {
+  $ist = $utc.AddMinutes(330); $day = $ist.Date
+  if ($ist -ge $day.AddMinutes(510) -and $ist.DayOfWeek -notin 'Saturday', 'Sunday') { return $day.AddMinutes(510) }
+  if ($ist -ge $day.AddMinutes(210)) { return $day.AddMinutes(210) }
+  return $day
+}
+# Waits for the trader and the internet, then opens the login (with OTP) only when it is needed.
 function Open-LoginIfNeeded {
   $page = "$base/api/auth/login"
-  try { if ((Invoke-RestMethod -TimeoutSec 3 "$base/api/status").authenticated) { $script:loginHandled = $true; return } }
+  try { if ((Invoke-RestMethod -TimeoutSec 3 "$base/api/status").authenticated) { $script:askedIn = $null; $script:nextLoginCheck = (Get-Date).AddSeconds(60); return } }
   catch {
-    # With DASHBOARD_PASSWORD the state is not readable from here: show the dashboard instead.
-    if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) { $page = $base } else { return }
+    if (-not ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401)) { return }
+    # With DASHBOARD_PASSWORD the session is not readable from here: show the dashboard once after start-up.
+    if ($script:askedIn) { $script:nextLoginCheck = (Get-Date).AddSeconds(60); return }
+    $page = $base
   }
-  if (-not (Test-Online)) { return }
-  $script:loginHandled = $true
-  Start-Process $page
+  $slot = Get-LoginSlot ([datetime]::UtcNow)
+  if ($script:askedIn -ne $slot) {
+    if (-not (Test-Online)) { return }
+    $script:askedIn = $slot
+    Start-Process $page
+  }
+  $script:nextLoginCheck = (Get-Date).AddSeconds(60)
 }
-
 $guard = New-Object ShutdownGuard 'Upstox Algo Trader', 'The algo trader is running. If you shut down, trading stops until this PC is on and you have signed in again.'
 $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 2000
@@ -96,7 +110,7 @@ $timer.add_Tick({
   try {
     if ($script:trader -and $script:trader.HasExited) { $script:trader = $null; $script:startAt = (Get-Date).AddSeconds(10) }
     if (-not $script:trader) { if ((Get-Date) -ge $script:startAt) { Start-Trader }; return }
-    if (-not $script:loginHandled) { Open-LoginIfNeeded }
+    if ((Get-Date) -ge $script:nextLoginCheck) { Open-LoginIfNeeded }
   } catch { "$(Get-Date -Format s) $_" | Out-File 'data\logs\launcher.log' -Append -Encoding utf8 }
 })
 $timer.Start()
