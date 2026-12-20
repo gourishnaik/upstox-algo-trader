@@ -59,6 +59,18 @@ docker compose logs -f trader
 docker compose exec trader npm run backtest
 ```
 
+On a Windows PC without Docker, run it in the background from every sign-in on:
+
+```powershell
+npm run build
+powershell -ExecutionPolicy RemoteSigned -File scripts\windows\install-startup.ps1
+Start-ScheduledTask UpstoxAlgoTraderPaper     # Stop-ScheduledTask stops the trader
+```
+
+It starts the trader again if it ends, makes Windows warn before a shutdown or restart, and opens the
+Upstox login after start-up only when the saved session has expired. The warning cannot stop a forced shutdown,
+a power cut or holding the power button. The trader starts when you sign in to Windows, not before.
+
 ## Access, alerts and backups
 
 **Access.** The dashboard and API answer only to this computer, and buttons pressed by other websites
