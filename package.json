@@ -17,6 +17,7 @@
     "momentum:membership": "ts-node --transpile-only src/momentum/research/membership.ts",
     "momentum:dataset": "ts-node --transpile-only src/momentum/research/dataset.ts",
     "momentum:backtest": "ts-node --transpile-only src/momentum/research/cli.ts",
+    "momentum:improve": "ts-node --transpile-only src/momentum/research/improve.ts",
     "momentum:replay": "ts-node --transpile-only src/momentum/research/replay.ts"
   },
   "dependencies": {
