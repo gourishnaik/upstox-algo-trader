@@ -47,7 +47,7 @@ export class MomentumBacktest {
     return ranking;
   }
 
-  run(cfg: MomentumConfig, options: { from: string; to: string; disputed?: Disputed }): BacktestRun {
+  run(cfg: MomentumConfig, options: { from: string; to: string; disputed?: Disputed; select?: (ranking: Ranking, cfg: MomentumConfig) => Ranking['ranked'] }): BacktestRun {
     const { sessions } = this.data, first = sessions.findIndex(s => s >= options.from);
     let end = sessions.length - 1; while (sessions[end] > options.to) end--;
     if (first < 1 || end < first) throw new Error(`No sessions between ${options.from} and ${options.to}`);
@@ -62,7 +62,7 @@ export class MomentumBacktest {
         if (i - last >= DELISTED_AFTER && !closes.slice(i).some(x => x)) { sell(ledger, h.symbol, h.quantity, closes[last]!, date, cfg, 'DELISTED', 'Stopped trading'); delisted.push(`${h.symbol} (last traded ${sessions[last]})`); }
       }
       if (i === first || (cfg.rebalanceMonths.includes(month) && date.slice(0, 7) !== signal.slice(0, 7))) {
-        const ranking = this.rank(i - 1, cfg, options.disputed), selected = ranking.ranked.slice(0, cfg.maxStocks), places = new Map(ranking.ranked.map(r => [r.symbol, r.rank]));
+        const ranking = this.rank(i - 1, cfg, options.disputed), selected = options.select ? options.select(ranking, cfg) : ranking.ranked.slice(0, cfg.maxStocks), places = new Map(ranking.ranked.map(r => [r.symbol, r.rank]));
         decisions.push(...rebalance(ledger, `${signal}:${i === first ? 'INITIAL' : 'REBALANCE'}`, selected, s => (places.has(s) ? `rank ${places.get(s)}` : 'no longer ranked'), quote, date, cfg));
         rankings.push({ date: signal, selected: selected.map(s => s.symbol), eligible: ranking.ranked.length, universe: ranking.universe });
       } else decisions.push(...executePendingExits(ledger, `${signal}:EXIT`, quote, date, cfg));

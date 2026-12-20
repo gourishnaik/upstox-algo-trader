@@ -281,8 +281,17 @@ December 2020; leaving them out gives 25.1%.
 npm run momentum:download     # raw NSE data into data/momentum/raw (about 500 MB)
 npm run momentum:dataset      # builds data/momentum/dataset.json
 npm run momentum:backtest     # results above, also shown on the dashboard
+npm run momentum:improve      # 10/15/20 stocks, semiannual/quarterly, drawdown protection
 npm run momentum:replay       # runs the paper engine itself through past sessions and compares
 ```
+
+The improvement study can also test a 25% sector cap with
+`--sectors path/to/sector-history.json`; this is a placeholder for a file you supply, not a file
+included in this repository. The file is an array of dated snapshots shaped like
+`[{"date":"2020-06-30","sectors":{"RELIANCE":"Oil Gas & Consumable Fuels"}}]`. A snapshot is
+used only for signals on or after its date; the study fails when historical classifications are
+missing rather than filling them with today's sectors. Consistent historical constituent-level
+sector data is not included in NSE's public index archives and must be supplied separately.
 
 The replay runs the paper engine through 2016-2026 with the same prices and NSE announcements. With
 ₹10 crore it places the same 374 orders as the backtest and ends on the same value. With ₹1,00,000 the dates
