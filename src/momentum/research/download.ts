@@ -68,14 +68,19 @@ async function bhavcopies(dir: string, from: string, to: string) {
 async function corporateActions(dir: string, from: string, to: string) {
   mkdirSync(dir, { recursive: true });
   const page = 'https://www.nseindia.com/companies-listing/corporate-filings-actions';
-  const home = await get(page);
-  const cookie = home.headers.getSetCookie().map(c => c.split(';')[0]).join('; '), origin = new URL(home.url || page).origin;
+  const origin = new URL(page).origin;
+  // Over HTTP/2 NSE resets requests that carry the cookies of a page visit: send them only when it refuses to answer without.
+  const read = async (url: string) => {
+    try { return await (await get(url, { headers: { Referer: page } }, 3)).json(); } catch {
+      const cookie = (await get(page)).headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+      return (await get(url, { headers: { Referer: page, Cookie: cookie } })).json();
+    }
+  };
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addDays(`${m}-28`, 5).slice(0, 7)) {
     const path = join(dir, `${m}.json`);
     if (existsSync(path) && m < to.slice(0, 7)) continue;
     const last = addDays(`${addDays(`${m}-28`, 5).slice(0, 7)}-01`, -1), dmy = (d: string) => d.split('-').reverse().join('-');
-    const r = await get(`${origin}/api/corporates-corporateActions?index=equities&from_date=${dmy(`${m}-01`)}&to_date=${dmy(last)}`, { headers: { Referer: page, Cookie: cookie } });
-    const rows = await r.json();
+    const rows = await read(`${origin}/api/corporates-corporateActions?index=equities&from_date=${dmy(`${m}-01`)}&to_date=${dmy(last)}`);
     if (!Array.isArray(rows)) throw new Error(`Corporate actions ${m}: unexpected response`);
     save(path, JSON.stringify(rows));
     await new Promise(resolve => setTimeout(resolve, 300));

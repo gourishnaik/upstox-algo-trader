@@ -22,6 +22,9 @@ const INDEX_KEY = 'NSE_INDEX|Nifty 500';
 const MAX_UNIVERSE_AGE_DAYS = 45;
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/** fetch() reports every network failure as "fetch failed"; the useful part is the code of its cause. */
+const networkReason = (error: unknown) => { const e = error as any, code = e?.cause?.code; return `${e?.message ?? error}${code ? ` (${code})` : ''}`; };
+
 /** Splits one CSV line; quoted fields may contain commas. */
 const csvFields = (line: string) => (line.match(/("([^"]|"")*"|[^,]*)(,|$)/g) || []).map(x => x.replace(/,$/, '').replace(/^"|"$/g, '').trim());
 
@@ -120,13 +123,21 @@ export class MomentumMarketService {
   }
   private async downloadActions(from: string, to: string) {
     const page = 'https://www.nseindia.com/companies-listing/corporate-filings-actions', dmy = (d: string) => d.split('-').reverse().join('-');
-    // The API answers only with the cookies of a page visit.
-    const home = await fetch(page, { headers: BROWSER, signal: AbortSignal.timeout(20000) }), cookie = home.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
-    const r = await fetch(`https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date=${dmy(from)}&to_date=${dmy(to)}`, { headers: { ...BROWSER, Referer: page, Cookie: cookie }, signal: AbortSignal.timeout(45000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const body: any = await r.json(), rows = Array.isArray(body) ? readAnnouncements(body) : [];
-    if (rows.length < 500) throw new Error(`only ${rows.length} announcements in 15 months`);
-    return rows;
+    const read = async (headers: Record<string, string>) => {
+      const r = await fetch(`https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date=${dmy(from)}&to_date=${dmy(to)}`, { headers: { ...BROWSER, Referer: page, ...headers }, signal: AbortSignal.timeout(45000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const body: any = await r.json(), rows = Array.isArray(body) ? readAnnouncements(body) : [];
+      if (rows.length < 500) throw new Error(`only ${rows.length} announcements in 15 months`);
+      return rows;
+    };
+    // Over HTTP/2 (the default of recent Node versions) NSE resets requests that carry the cookies of a
+    // page visit, so they are sent only when it refuses to answer without them.
+    try { return await read({}); } catch (first) {
+      try {
+        const home = await fetch(page, { headers: BROWSER, signal: AbortSignal.timeout(20000) });
+        return await read({ Cookie: home.headers.getSetCookie().map(c => c.split(';')[0]).join('; ') });
+      } catch (second) { throw new Error(`${networkReason(first)}; with cookies: ${networkReason(second)}`); }
+    }
   }
 
   /** Spaces requests evenly so a full ranking stays below the Upstox rate limits. */
