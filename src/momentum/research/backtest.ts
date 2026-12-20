@@ -6,7 +6,7 @@
  * valuation at the close, optional protections for the next session. No later data is read.
  */
 import { MomentumConfig } from '../momentum.config';
-import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, Ledger, markToMarket, newLedger, rebalance, sell } from '../core/portfolio';
+import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, executePendingPurchases, Ledger, markToMarket, newLedger, PendingPurchase, rebalance, sell, writeOff } from '../core/portfolio';
 import { Ranking, rankStocks, StockSeries } from '../core/ranking';
 import { adjustmentFactors, Dataset, DatasetStock } from './dataset';
 import { MembershipFile } from './membership';
@@ -16,7 +16,7 @@ export interface BacktestRun {
   from: string; to: string; capital: number; equity: { date: string; equity: number; cash: number }[]; decisions: Decision[]; rankings: { date: string; selected: string[]; eligible: number; universe: number }[];
   ledger: Ledger; finalEquity: number; liquidationValue: number; delisted: string[];
 }
-/** A held stock that never trades again is written off at its last price after this many sessions. */
+/** A held stock that never trades again is conservatively written off after this many sessions. */
 const DELISTED_AFTER = 10;
 
 export class MomentumBacktest {
@@ -52,6 +52,7 @@ export class MomentumBacktest {
     let end = sessions.length - 1; while (sessions[end] > options.to) end--;
     if (first < 1 || end < first) throw new Error(`No sessions between ${options.from} and ${options.to}`);
     const ledger = newLedger(cfg.initialCapital), equity: BacktestRun['equity'] = [], decisions: Decision[] = [], rankings: BacktestRun['rankings'] = [], delisted: string[] = [];
+    let pendingBuys: PendingPurchase[] = [];
     for (let i = first; i <= end; i++) {
       const date = sessions[i];
       for (const h of [...ledger.holdings]) for (const e of this.byName.get(h.symbol)!.events) if (e.at === i) applyCorporateAction(ledger, h.symbol, e, this.byName.get(h.symbol)!.open[i]!);
@@ -59,13 +60,21 @@ export class MomentumBacktest {
       const quote = (symbol: string) => { const price = this.byName.get(symbol)!.open[i]; return price ? { price } : undefined; };
       for (const h of [...ledger.holdings]) {
         const closes = this.byName.get(h.symbol)!.close; let last = i; while (last >= 0 && !closes[last]) last--;
-        if (i - last >= DELISTED_AFTER && !closes.slice(i).some(x => x)) { sell(ledger, h.symbol, h.quantity, closes[last]!, date, cfg, 'DELISTED', 'Stopped trading'); delisted.push(`${h.symbol} (last traded ${sessions[last]})`); }
+        if (i - last >= DELISTED_AFTER && !closes.slice(i).some(x => x)) { writeOff(ledger, h.symbol, date, 'Stopped trading; no sale proceeds assumed'); delisted.push(`${h.symbol} (last traded ${sessions[last]})`); }
       }
       if (i === first || (cfg.rebalanceMonths.includes(month) && date.slice(0, 7) !== signal.slice(0, 7))) {
         const ranking = this.rank(i - 1, cfg, options.disputed), selected = options.select ? options.select(ranking, cfg) : ranking.ranked.slice(0, cfg.maxStocks), places = new Map(ranking.ranked.map(r => [r.symbol, r.rank]));
-        decisions.push(...rebalance(ledger, `${signal}:${i === first ? 'INITIAL' : 'REBALANCE'}`, selected, s => (places.has(s) ? `rank ${places.get(s)}` : 'no longer ranked'), quote, date, cfg));
+        const planId = `${signal}:${i === first ? 'INITIAL' : 'REBALANCE'}`, made = rebalance(ledger, planId, selected, s => (places.has(s) ? `rank ${places.get(s)}` : 'no longer ranked'), quote, date, cfg);
+        decisions.push(...made);
+        pendingBuys = made.filter(d => d.side !== 'SELL' && d.status !== 'FILLED' && d.targetValue && !/one share/.test(d.reason)).map(d => { const pick = selected.find(s => s.symbol === d.symbol)!; return { ...pick, planId, targetValue: d.targetValue!, since: date, reason: d.reason }; });
         rankings.push({ date: signal, selected: selected.map(s => s.symbol), eligible: ranking.ranked.length, universe: ranking.universe });
-      } else decisions.push(...executePendingExits(ledger, `${signal}:EXIT`, quote, date, cfg));
+      } else {
+        const protectedSymbols = new Set(ledger.holdings.filter(h => h.exitPending).map(h => h.symbol));
+        if (ledger.holdings.some(h => h.exitPending?.kind === 'PORTFOLIO_PROTECTION')) pendingBuys = [];
+        else pendingBuys = pendingBuys.filter(p => !protectedSymbols.has(p.symbol));
+        decisions.push(...executePendingExits(ledger, `${signal}:EXIT`, quote, date, cfg));
+        const retried = executePendingPurchases(ledger, pendingBuys, quote, date, cfg); decisions.push(...retried.decisions); pendingBuys = retried.remaining;
+      }
       equity.push({ date, equity: markToMarket(ledger, s => this.byName.get(s)!.close[i] ?? undefined, date), cash: ledger.cash });
       applyProtections(ledger, date, cfg);
     }

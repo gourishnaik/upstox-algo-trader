@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { addDays, istDate, istTime, isTradingDay, previousTradingDay } from '../core/calendar';
 import { Candle, QuoteSnapshot } from '../domain';
 import { adjustCloses, Announcement, cashEvents, DatedEvent, shareMultiple } from './core/corporate-actions';
-import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, Holding, ledgerFault, markToMarket, Quote, rebalance, sell } from './core/portfolio';
+import { applyCorporateAction, applyProtections, Decision, equityOf, executePendingExits, executePendingPurchases, Holding, ledgerFault, markToMarket, PendingPurchase, Quote, rebalance, writeOff } from './core/portfolio';
 import { alignSeries, rankStocks, StockSeries } from './core/ranking';
 import { lastRebalanceDate, nextRebalanceDate, nextTradingDay } from './core/schedule';
 import { ActionFeed, MomentumMarketService } from './market.service';
@@ -170,10 +170,10 @@ export class MomentumEngine {
       }
       for (const h of [...x.ledger.holdings]) {
         if (x.gaps[h.symbol] || sessions.filter(d => d > h.lastPriceDate).length < DELISTED_AFTER) continue;
-        const { symbol, quantity, lastPrice, lastPriceDate } = h, reason = `No trade since ${lastPriceDate}: taken as delisted or merged and closed at the last price`;
-        const f = sell(x.ledger, symbol, quantity, lastPrice, completed, cfg, 'DELISTED', reason);
-        x.decisions.push({ id: `${completed}:DELISTED:SELL:${symbol}`, planId: `${completed}:DELISTED`, date: completed, side: 'SELL', symbol, status: 'FILLED', quantity, referencePrice: lastPrice, price: f.fill, value: f.value, charges: f.charges, slippage: f.slippage, reason, at: new Date().toISOString() });
-        this.store.log('WARN', `PAPER SELL ${symbol}: ${reason}`);
+        const { symbol, lastPriceDate } = h, reason = `No trade since ${lastPriceDate}: conservatively written off as delisted; no sale proceeds assumed`;
+        const f = writeOff(x.ledger, symbol, completed, reason);
+        x.decisions.push({ id: `${completed}:DELISTED:SELL:${symbol}`, planId: `${completed}:DELISTED`, date: completed, side: 'SELL', symbol, status: 'FILLED', quantity: f.quantity, referencePrice: 0, price: 0, value: 0, charges: 0, slippage: 0, reason, at: new Date().toISOString() });
+        this.store.log('TRADE', `PAPER SELL ${symbol} FILLED ${f.quantity} @ 0.00, charges 0.00. ${reason}`);
       }
       this.remember(x, series, completed);
       return x.equity.at(-1)!;
@@ -317,27 +317,29 @@ export class MomentumEngine {
     this.adoptRenames(universe.stocks);
     this.activity = `Ranking ${universe.stocks.length} stocks on the close of ${signal}`;
 
-    const series: StockSeries[] = [], failed: string[] = [], warnings: Record<string, string> = {}, queue = [...universe.stocks];
+    const series: StockSeries[] = [], failed: string[] = [], rejected: { symbol: string; reason: string; current: boolean }[] = [], warnings: Record<string, string> = {}, queue = [...universe.stocks];
     await Promise.all(Array.from({ length: 4 }, async () => {
       for (let stock = queue.shift(); stock; stock = queue.shift()) {
         try {
           const candles = bars(await this.market.candles(stock.key, from, signal)), events = cashEvents(announced(feed, stock.symbol, stock.key), candles, today);
           const s = alignSeries(stock.symbol, sessions, adjustCloses(candles.map(c => ({ ...c, turnover: c.close * (c.volume || 0) })), events));
           const jump = s.closes.findIndex((c, i) => i > 0 && c && s.closes[i - 1] && Math.abs(c / s.closes[i - 1]! - 1) > DOUBTFUL_JUMP);
-          if (jump > 0) warnings[stock.symbol] = `Moved ${((s.closes[jump]! / s.closes[jump - 1]! - 1) * 100).toFixed(0)}% on ${sessions[jump]} with no corporate action listed by NSE`;
+          if (jump > 0) { const reason = `Unexplained ${((s.closes[jump]! / s.closes[jump - 1]! - 1) * 100).toFixed(0)}% move on ${sessions[jump]}`; warnings[stock.symbol] = reason; rejected.push({ symbol: stock.symbol, reason, current: !!s.closes.at(-1) }); continue; }
           series.push(s);
         } catch { failed.push(stock.symbol); }
       }
     }));
-    const held = this.store.get().ledger.holdings.map(h => h.symbol), total = universe.stocks.length, heldFailed = failed.filter(x => held.includes(x));
+    const held = this.store.get().ledger.holdings.map(h => h.symbol), total = universe.stocks.length, heldFailed = failed.filter(x => held.includes(x)), heldRejected = rejected.filter(x => held.includes(x.symbol));
     // A holding without data would look like a stock that left the top 10.
     if (heldFailed.length) throw new Error(`no candles for the holding(s) ${heldFailed.join(', ')}`);
-    if (series.length < total * cfg.minCoveragePct) throw new Error(`candles for only ${series.length} of ${total} stocks`);
-    const current = series.filter(s => s.closes.at(-1)).length;
+    if (heldRejected.length) throw new Error(`unexplained price move for the holding(s) ${heldRejected.map(x => x.symbol).join(', ')}; rebalance refused`);
+    const covered = series.length + rejected.length;
+    if (covered < total * cfg.minCoveragePct) throw new Error(`candles for only ${covered} of ${total} stocks`);
+    const current = series.filter(s => s.closes.at(-1)).length + rejected.filter(x => x.current).length;
     if (current < total * cfg.minCoveragePct) throw new NotYet(`only ${current} of ${total} stocks have their ${signal} candle`);
 
     series.sort((a, b) => a.symbol.localeCompare(b.symbol));
-    const result = rankStocks(sessions, series, cfg), ranking: StoredRanking = { ...result, universe: total, excluded: [...result.excluded, ...failed.map(symbol => ({ symbol, reason: 'No candles from Upstox' }))], warnings, createdAt: new Date().toISOString() };
+    const result = rankStocks(sessions, series, cfg), ranking: StoredRanking = { ...result, universe: total, excluded: [...result.excluded, ...rejected.map(({ symbol, reason }) => ({ symbol, reason })), ...failed.map(symbol => ({ symbol, reason: 'No candles from Upstox' }))], warnings, createdAt: new Date().toISOString() };
     this.store.transaction(x => {
       x.ranking = ranking; const keep = new Set([...held, ...ranking.ranked.map(r => r.symbol)]);
       for (const c of universe.stocks) if (keep.has(c.symbol)) { x.instruments[c.symbol] = c.key; x.names[c.symbol] = c.name; }
@@ -364,8 +366,8 @@ export class MomentumEngine {
 
   private async trade(now: Date, settled: boolean, cfg: MomentumConfig) {
     const date = istDate(now), s = this.store.get(), plan = s.plan?.status === 'PENDING' && !s.executed.includes(s.plan.id) && s.plan.signalDate < date ? s.plan : undefined;
-    const held = s.ledger.holdings.map(h => h.symbol), orders = !!plan || s.ledger.holdings.some(h => h.exitPending);
-    const symbols = [...new Set([...held, ...(plan?.selected.map(p => p.symbol) ?? [])])];
+    const held = s.ledger.holdings.map(h => h.symbol), orders = !!plan || s.ledger.holdings.some(h => h.exitPending) || s.pendingBuys.length > 0;
+    const symbols = [...new Set([...held, ...(plan?.selected.map(p => p.symbol) ?? []), ...s.pendingBuys.map(p => p.symbol)])];
     if (!symbols.length) { this.activity = this.idleText(); return; }
     if (!this.market.connected()) { this.say(`Upstox login needed (/api/auth/login)${orders ? ': planned virtual orders are waiting for prices' : ' for live prices'}`, orders ? 'WARN' : 'INFO'); return; }
 
@@ -391,6 +393,7 @@ export class MomentumEngine {
     for (const symbol of symbols) {
       const q = quotes.get(symbol), h = this.store.get().ledger.holdings.find(x => x.symbol === symbol);
       if (!q) { problems.set(symbol, 'no trade today'); continue; }
+      if (q.bid && q.ask) { const spread = (q.ask - q.bid) / ((q.ask + q.bid) / 2); if (spread > cfg.maxBidAskSpreadPct) { problems.set(symbol, `bid/ask spread ${(spread * 100).toFixed(2)}% exceeds ${(cfg.maxBidAskSpreadPct * 100).toFixed(2)}%`); continue; } }
       const blocked = q.bid && !q.ask ? 'BUY' as const : q.ask && !q.bid ? 'SELL' as const : undefined, wasBlocked = `${date}:blocked:${symbol}`;
       if (blocked) this.doneToday.add(wasBlocked);
       // A stock that was locked at its price limit could not have been traded at the open.
@@ -400,11 +403,11 @@ export class MomentumEngine {
       usable.set(symbol, { price, source: official ? 'Opening price' : 'Last traded price (no fill at the open)', ...(blocked ? { blocked } : {}) });
       if (blocked && (blocked === 'BUY') === selected.has(symbol)) problems.set(symbol, 'locked at a price limit');
     }
-    const needed = plan ? symbols : held.filter(x => s.ledger.holdings.find(h => h.symbol === x)!.exitPending), open = needed.filter(x => problems.has(x));
+    const needed = plan ? symbols : [...new Set([...held.filter(x => s.ledger.holdings.find(h => h.symbol === x)!.exitPending), ...s.pendingBuys.map(p => p.symbol)])], open = needed.filter(x => problems.has(x));
     if (open.length && patient) { this.say(`Waiting for ${open.map(x => `${x} (${problems.get(x)})`).join(', ')}; the other virtual orders keep their ${atOpen ? 'opening' : 'current'} price`); return; }
     // Most prices missing means the feed is broken, not that the stocks did not trade.
     if (open.length > needed.length / 2 && needed.length > 1) { this.say(`Prices are missing for ${open.length} of ${needed.length} stocks: nothing is traded until the feed recovers`); return; }
-    if (!plan && !needed.some(x => usable.has(x) && usable.get(x)!.blocked !== 'SELL')) { this.say(`No price yet to sell ${needed.join(', ')}`); return; }
+    if (!plan && !needed.some(x => usable.has(x) && usable.get(x)!.blocked !== 'SELL')) { this.say(`No usable price yet for ${needed.join(', ')}`); return; }
     this.execute(plan?.id, date, now, symbol => usable.get(symbol), quotes, cfg);
   }
 
@@ -437,7 +440,14 @@ export class MomentumEngine {
         if (!x.equity.length) x.equity.push({ date: plan.signalDate, equity: x.ledger.cash, cash: x.ledger.cash, drawdownPct: 0 });
         decisions = rebalance(x.ledger, plan.id, plan.selected, symbol => plan.places[symbol] ?? 'not ranked', quoteOf, date, cfg);
         x.executed.push(plan.id); x.lastSignal = plan.due; plan.status = 'EXECUTED'; plan.executedAt = now.toISOString(); plan.executionDate = date;
-      } else decisions = executePendingExits(x.ledger, `${date}:EXIT`, quoteOf, date, cfg);
+        x.pendingBuys = decisions.filter(d => d.side !== 'SELL' && d.status !== 'FILLED' && d.targetValue && !/one share/.test(d.reason)).map(d => ({ planId: plan.id, symbol: d.symbol, rank: plan.selected.find(p => p.symbol === d.symbol)!.rank, score: plan.selected.find(p => p.symbol === d.symbol)!.score, targetValue: d.targetValue!, since: date, reason: d.reason } as PendingPurchase));
+      } else {
+        const protectedSymbols = new Set(x.ledger.holdings.filter(h => h.exitPending).map(h => h.symbol));
+        if (x.ledger.holdings.some(h => h.exitPending?.kind === 'PORTFOLIO_PROTECTION')) x.pendingBuys = [];
+        else x.pendingBuys = x.pendingBuys.filter(p => !protectedSymbols.has(p.symbol));
+        decisions = executePendingExits(x.ledger, `${date}:EXIT`, quoteOf, date, cfg);
+        const retried = executePendingPurchases(x.ledger, x.pendingBuys, quoteOf, date, cfg); decisions.push(...retried.decisions); x.pendingBuys = retried.remaining;
+      }
       const seen = new Set(x.decisions.map(d => d.id)); if (decisions.some(d => seen.has(d.id))) throw new Error('duplicate virtual order refused');
       for (const d of decisions) d.at = now.toISOString();
       x.decisions.push(...decisions); x.lastTradeDate = date;

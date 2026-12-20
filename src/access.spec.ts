@@ -13,7 +13,7 @@ import { StoreService } from './store.service';
 const PASSWORD = 'correct horse battery';
 let dir: string;
 const env = { ...process.env };
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'access-')); process.env = { ...env, DATA_DIR: dir, TRADING_MODE: 'PAPER', STRATEGY: 'NIFTY500_MOMENTUM', LOG_LEVEL: 'ERROR' }; for (const k of ['PAPER_INITIAL_BALANCE', 'BACKUP_DIR', 'ALERT_TELEGRAM_TOKEN', 'ALERT_TELEGRAM_CHAT_ID']) delete process.env[k]; });
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'access-')); process.env = { ...env, DATA_DIR: dir, TRADING_MODE: 'PAPER', STRATEGY: 'NIFTY500_MOMENTUM', LOG_LEVEL: 'ERROR' }; for (const k of ['PAPER_INITIAL_BALANCE', 'BACKUP_DIR', 'ALERT_TELEGRAM_TOKEN', 'ALERT_TELEGRAM_CHAT_ID', 'ALERT_EMAIL_TO', 'ALERT_EMAIL_USER', 'ALERT_EMAIL_APP_PASSWORD', 'ALERT_EMAIL_SMTP_HOST', 'ALERT_EMAIL_SMTP_PORT']) delete process.env[k]; });
 afterEach(() => { jest.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); process.env = env; });
 
 describe('login', () => {
@@ -106,7 +106,7 @@ describe('alerts', () => {
   it('never prints the token and never disturbs the app when Telegram refuses', async () => {
     const printed = jest.spyOn(console, 'error').mockImplementation(() => undefined); jest.spyOn(global, 'fetch').mockImplementation(async () => new Response('{}', { status: 401 }));
     const { store, alerts } = start(); store.log('ERROR', 'x', 'problem'); await flush();
-    expect(alerts.status()).toEqual({ configured: true, lastError: 'Telegram HTTP 401' }); expect(JSON.stringify(printed.mock.calls)).not.toContain('secret'); expect(JSON.stringify(store.get())).not.toContain('secret');
+    expect(alerts.status()).toMatchObject({ configured: true, telegram: true, email: false, lastError: 'Telegram HTTP 401' }); expect(JSON.stringify(printed.mock.calls)).not.toContain('secret'); expect(JSON.stringify(store.get())).not.toContain('secret');
   });
   it('stays off until it is configured', () => { const send = jest.spyOn(global, 'fetch'), store = new StoreService(), alerts = new AlertService(store); alerts.onModuleInit(); store.log('ERROR', 'x', 'y'); expect(send).not.toHaveBeenCalled(); expect(alerts.status().configured).toBe(false); });
 });

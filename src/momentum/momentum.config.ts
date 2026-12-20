@@ -45,6 +45,8 @@ export interface MomentumConfig {
   /** How long to wait for a missing quote before the order is skipped for the day. */
   quoteWaitMinutes: number;
   maxQuoteAgeSeconds: number;
+  /** Reject execution when the live bid/ask spread is wider than this fraction. */
+  maxBidAskSpreadPct: number;
   /** Share of the universe that must have usable candles before a ranking is accepted. */
   minCoveragePct: number;
   /** Candle requests per minute, kept below the Upstox limit. */
@@ -141,6 +143,7 @@ export function loadMomentumConfig(env: Env = process.env): MomentumConfig {
     tickSeconds: integer('TICK_SECONDS', 15, 5, 300),
     quoteWaitMinutes: integer('QUOTE_WAIT_MINUTES', 30, 0, 375),
     maxQuoteAgeSeconds: number('QUOTE_MAX_AGE_SECONDS', 900, 5, 21600),
+    maxBidAskSpreadPct: percent('MAX_BID_ASK_SPREAD_PERCENT', 0.5, 0.01, 10),
     minCoveragePct: percent('MIN_COVERAGE_PERCENT', 95, 1, 100),
     requestsPerMinute: integer('REQUESTS_PER_MINUTE', 400, 10, 500),
     universeUrls: (raw('UNIVERSE_URLS') ?? 'https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv,https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv').split(',').map(x => x.trim()).filter(Boolean),

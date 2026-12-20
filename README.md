@@ -74,6 +74,12 @@ HTTPS proxy instead.
 `ALERT_TELEGRAM_CHAT_ID` and recreate the container. A start-up message confirms it works. The app
 cannot report that it, the computer or the network is down: a missing daily summary is the sign of that.
 
+Actual filled buys and sells can also be emailed. For Gmail, enable two-step verification, create a
+Google App Password, and set `ALERT_EMAIL_TO`, `ALERT_EMAIL_USER` and
+`ALERT_EMAIL_APP_PASSWORD` in `.env`. The app password belongs only in `.env`; do not commit it or
+send it in chat. Email delivery failures are logged but never interrupt trading. Planned, skipped
+and held decisions are not emailed because no trade occurred.
+
 **Backups.** Within five minutes of a change both portfolios are copied to
 `data/backups/YYYY-MM-DD/`, without the Upstox session; 90 days are kept. Set `BACKUP_HOST_DIR` to
 another disk or a synced folder, otherwise a disk failure takes the copies along. To restore, stop the
@@ -225,8 +231,9 @@ How the engine behaves:
 - **Prices.** Orders fill at the official opening price plus slippage and Upstox delivery charges, but
   only if the app was running and logged in to Upstox before the open and saw the first quotes
   within two minutes of it. Otherwise they fill at the last traded price, the way a late order would. A stock
-  without a quote for 30 minutes is skipped with the reason. A stock locked at its price limit is not
-  bought (or sold).
+  without a quote for 30 minutes is skipped with the reason and its purchase is retried on later
+  sessions. A stock locked at its price limit is not bought (or sold), and execution rejects a bid/ask
+  spread above 0.5% by default (`MOMENTUM_MAX_BID_ASK_SPREAD_PERCENT`).
 - **Login.** The Upstox session ends every day at 03:30, so connect between 03:30 and 09:15 on rebalance days;
   a warning goes out from 08:30. Rankings and daily valuation work without it.
 - **Halt.** *Halt* on the dashboard, `POST /api/momentum/controls/halt` or `EMERGENCY_STOP=true` stops all
@@ -240,6 +247,9 @@ How the engine behaves:
   to 7 days old are accepted) it does not rank.
 - **Crashes.** A fall of more than 25% counts immediately when NSE lists no corporate action for that day. Only
   when NSE cannot be reached is the old price kept, for at most three sessions, with a warning.
+- **Bad history and delistings.** A stock with an unexplained move above 25% is excluded from selection;
+  if it is already held, the rebalance is refused instead of selling it on suspect data. A holding that
+  stops trading permanently is written off at zero, not credited with imaginary last-price proceeds.
 - **State.** `data/momentum-state.json` has its own cash and history. Each rebalance is written in one
   step and has a fixed id, so a restart or a second process cannot repeat it. To start again, stop
   the app and move the file away.

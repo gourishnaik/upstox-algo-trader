@@ -64,7 +64,7 @@ describe('momentum backtest', () => {
     for (let i = at('2024-08-01'); i < sessions.length; i++) { s.open[i] = null; s.close[i] = null; s.turnover[i] = null; }
     const r = run(w);
     expect(r.ledger.income).toBeGreaterThan(0); expect(r.delisted).toHaveLength(1);
-    expect(r.ledger.trades.some(x => x.exit === 'DELISTED' && x.symbol === held)).toBe(true);
+    expect(r.ledger.trades.some(x => x.exit === 'DELISTED' && x.symbol === held && x.averageSell === 0)).toBe(true);
   });
 
   it('protections are separate runs: the baseline is the same before and after', () => {

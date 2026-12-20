@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { StoreService } from '../store.service';
-import { Decision, Ledger, newLedger, Selected } from './core/portfolio';
+import { Decision, Ledger, newLedger, PendingPurchase, Selected } from './core/portfolio';
 import { Ranking } from './core/ranking';
 import { loadMomentumConfig, NIFTY500_MOMENTUM, strategyActive } from './momentum.config';
 
@@ -30,6 +30,8 @@ export interface MomentumState {
   halt?: { since: string; reason: string };
   /** First attempt to trade on `date`: decides how long to wait for quotes and whether the opening price applies. */
   attempt?: { date: string; at: string };
+  /** Purchases skipped for a temporary quote, circuit or cash issue; retried on later sessions. */
+  pendingBuys: PendingPurchase[];
   ranking?: StoredRanking; decisions: Decision[]; equity: EquityPoint[]; peakEquity: number;
   instruments: Record<string, string>; names: Record<string, string>; references: Record<string, PriceReference[]>;
   /** Holdings with an unexplained price jump, and for how many sessions it has been doubted. */
@@ -39,7 +41,7 @@ export interface MomentumState {
 }
 
 export const emptyMomentumState = (capital: number, now = new Date()): MomentumState => ({
-  schemaVersion: 2, createdAt: now.toISOString(), ledger: newLedger(capital), executed: [], decisions: [], equity: [], peakEquity: capital,
+  schemaVersion: 2, createdAt: now.toISOString(), ledger: newLedger(capital), executed: [], decisions: [], pendingBuys: [], equity: [], peakEquity: capital,
   instruments: {}, names: {}, references: {}, gaps: {}, corporateActions: [], holidays: [],
 });
 
@@ -86,6 +88,7 @@ export class MomentumStore {
     // Version 1 ranked without demergers and rights: rank again, keep the portfolio exactly as it is.
     if (raw.schemaVersion === 1) { raw.schemaVersion = 2; delete raw.ranking; if (raw.plan?.status === 'PENDING') delete raw.plan; }
     if (raw.schemaVersion !== 2 || !raw.ledger || !Array.isArray(raw.ledger.holdings) || !Number.isFinite(raw.ledger.cash)) throw new Error('not a momentum state file');
+    if (!Array.isArray(raw.pendingBuys)) raw.pendingBuys = [];
     return raw;
   }
   private persist(state: MomentumState) {

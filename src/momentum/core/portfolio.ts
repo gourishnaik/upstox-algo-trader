@@ -42,8 +42,9 @@ export type DecisionStatus = 'FILLED' | 'HELD' | 'SKIPPED';
 /** One line of the decision log: every buy, sell, hold and skip with its reason. */
 export interface Decision {
   id: string; planId: string; date: string; side: Side | 'HOLD'; symbol: string; status: DecisionStatus; quantity: number;
-  referencePrice?: number; price?: number; value?: number; charges?: number; slippage?: number; reason: string; priceSource?: string; at?: string;
+  referencePrice?: number; price?: number; value?: number; charges?: number; slippage?: number; targetValue?: number; reason: string; priceSource?: string; at?: string;
 }
+export interface PendingPurchase extends Selected { planId: string; targetValue: number; since: string; reason: string; lastAttempt?: string; }
 /** `blocked`: the side with nobody to trade against, because the stock is locked at a price limit. */
 export interface Quote { price: number; source?: string; blocked?: Side; }
 export type QuoteOf = (symbol: string) => Quote | undefined;
@@ -89,6 +90,16 @@ export function sell(l: Ledger, symbol: string, quantity: number, price: number,
     l.trades.push({ symbol, entryDate: h.entryDate, exitDate: date, bought: h.bought, averageBuy: h.boughtValue / h.bought, averageSell: h.soldValue / h.sold, grossPnl: h.realizedNet + h.charges - h.income, income: h.income, charges: h.charges, netPnl: h.realizedNet, returnPct: (h.realizedNet / h.boughtValue) * 100, exit, reason });
   }
   return { fill, value, charges, slippage };
+}
+
+/** Conservatively closes an untradeable holding for no proceeds; no imaginary last-price cash. */
+export function writeOff(l: Ledger, symbol: string, date: string, reason: string) {
+  const h = holdingOf(l, symbol); if (!h) throw new Error(`${symbol} is not held`);
+  const quantity = h.quantity, cost = h.cost + h.entryCharges, net = -cost;
+  h.sold += quantity; h.soldValue += 0; h.realizedNet += net;
+  l.holdings = l.holdings.filter(x => x !== h); l.realizedNet += net;
+  l.trades.push({ symbol, entryDate: h.entryDate, exitDate: date, bought: h.bought, averageBuy: h.boughtValue / h.bought, averageSell: 0, grossPnl: net + h.charges - h.income, income: h.income, charges: h.charges, netPnl: h.realizedNet, returnPct: (h.realizedNet / h.boughtValue) * 100, exit: 'DELISTED', reason });
+  return { quantity, net };
 }
 
 /**
@@ -148,17 +159,34 @@ export function rebalance(l: Ledger, planId: string, selected: Selected[], rankO
   }
   for (const s of [...selected].sort((a, b) => a.rank - b.rank)) {
     const h = holdingOf(l, s.symbol), q = quote(s.symbol), held = h?.quantity ?? 0;
-    if (!q) { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, reason: h ? `Rank ${s.rank}: kept unchanged, no usable market price to adjust it` : `Rank ${s.rank}, but no usable market price during the session` }); continue; }
+    if (!q) { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, targetValue: target, reason: h ? `Rank ${s.rank}: kept unchanged, no usable market price to adjust it` : `Rank ${s.rank}, but no usable market price during the session` }); continue; }
     const desired = wanted(q.price), need = desired - held;
     if (desired === 0) { if (!out.some(d => d.symbol === s.symbol)) out.push({ ...base('BUY', s.symbol), status: 'SKIPPED', quantity: 0, referencePrice: q.price, reason: `Rank ${s.rank}, but one share (${inr(q.price)}) costs more than the equal-weight target ${inr(target)}` }); continue; }
     if (need <= 0) { if (!out.some(d => d.symbol === s.symbol)) out.push({ ...base('HOLD', s.symbol), status: 'HELD', quantity: held, referencePrice: q.price, reason: `Rank ${s.rank}: stays in the top ${cfg.maxStocks}, already at equal weight` }); continue; }
-    if (q.blocked === 'BUY') { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, referencePrice: q.price, reason: `Rank ${s.rank}, but there are no sellers (locked at the upper price limit)` }); continue; }
+    if (q.blocked === 'BUY') { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, referencePrice: q.price, targetValue: target, reason: `Rank ${s.rank}, but there are no sellers (locked at the upper price limit)` }); continue; }
     const quantity = affordable(need, fillPrice('BUY', q.price, cfg), l.cash, cfg);
-    if (quantity < 1) { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, referencePrice: q.price, reason: `Rank ${s.rank}: not enough cash for ${h ? 'another' : 'one'} share after charges (${inr(l.cash)} left)` }); continue; }
+    if (quantity < 1) { out.push({ ...base(h ? 'HOLD' : 'BUY', s.symbol), status: h ? 'HELD' : 'SKIPPED', quantity: held, referencePrice: q.price, targetValue: target, reason: `Rank ${s.rank}: not enough cash for ${h ? 'another' : 'one'} share after charges (${inr(l.cash)} left)` }); continue; }
     const f = buy(l, s.symbol, quantity, q.price, date, cfg);
     out.push({ ...base('BUY', s.symbol), status: 'FILLED', quantity, referencePrice: q.price, price: f.fill, value: f.value, charges: f.charges, slippage: f.slippage, priceSource: q.source, reason: `${h ? `Top up to equal weight: ${held} to ${held + quantity} shares` : `New in the top ${cfg.maxStocks}`} (rank ${s.rank}, score ${s.score.toFixed(2)}, target ${inr(target)})${quantity < need ? `; ${need - quantity} fewer share(s) for lack of cash` : ''}` });
   }
   return out;
+}
+
+/** Retries only purchases skipped by a completed rebalance; never rebalances successful holdings. */
+export function executePendingPurchases(l: Ledger, pending: PendingPurchase[], quote: QuoteOf, date: string, cfg: MomentumConfig) {
+  const decisions: Decision[] = [], remaining: PendingPurchase[] = [];
+  for (const p of pending) {
+    if (p.lastAttempt === date) { remaining.push(p); continue; }
+    const q = quote(p.symbol), held = holdingOf(l, p.symbol)?.quantity ?? 0;
+    if (!q || q.blocked === 'BUY') { remaining.push(p); continue; }
+    const desired = Math.floor(p.targetValue / q.price + 1e-9), need = desired - held;
+    if (need <= 0) continue;
+    const quantity = affordable(need, fillPrice('BUY', q.price, cfg), l.cash, cfg);
+    if (quantity < 1) { remaining.push({ ...p, lastAttempt: date }); continue; }
+    const f = buy(l, p.symbol, quantity, q.price, date, cfg);
+    decisions.push({ id: `${p.planId}:RETRY:${date}:BUY:${p.symbol}`, planId: p.planId, date, side: 'BUY', symbol: p.symbol, status: 'FILLED', quantity, referencePrice: q.price, price: f.fill, value: f.value, charges: f.charges, slippage: f.slippage, targetValue: p.targetValue, priceSource: q.source, reason: `Retry of skipped rank ${p.rank} purchase from ${p.since}. ${p.reason}` });
+  }
+  return { decisions, remaining };
 }
 
 /** Sells holdings marked for exit. Stocks without a price stay marked. */

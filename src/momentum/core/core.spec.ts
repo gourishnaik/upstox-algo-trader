@@ -2,7 +2,7 @@ import { estimateCharges } from '../../core/charges';
 import { activeStrategies, loadMomentumConfig } from '../momentum.config';
 import { adjustmentFactors } from '../research/dataset';
 import { adjustCloses, cashEvents, parseAction, readAnnouncements } from './corporate-actions';
-import { affordable, applyCorporateAction, applyProtections, buy, equityOf, executePendingExits, Ledger, markToMarket, newLedger, Quote, rebalance, sell } from './portfolio';
+import { affordable, applyCorporateAction, applyProtections, buy, equityOf, executePendingExits, executePendingPurchases, Ledger, markToMarket, newLedger, Quote, rebalance, sell, writeOff } from './portfolio';
 import { rankStocks, StockSeries } from './ranking';
 import { lastRebalanceDate, lastSessionOfMonth, nextRebalanceDate, nextTradingDay } from './schedule';
 
@@ -16,7 +16,7 @@ const pick = (...symbols: string[]) => symbols.map((symbol, i) => ({ symbol, ran
 
 describe('momentum configuration', () => {
   it('has the specified defaults, with every protection off', () => {
-    expect(cfg).toMatchObject({ initialCapital: 100000, maxStocks: 10, shortPeriod: 126, longPeriod: 252, volatilityPeriod: 252, minVolatilityObservations: 240, liquidityFilterPct: 0.1, liquidityMinObservations: 110, rebalanceMonths: [6, 12], stopLossEnabled: false, stopLossPct: 0.15, trailingStopEnabled: false, trailingStopPct: 0.2, portfolioProtectionEnabled: false, maxPortfolioDrawdownPct: 0.15, takeProfitEnabled: false, slippagePct: 0.0005 });
+    expect(cfg).toMatchObject({ initialCapital: 100000, maxStocks: 10, shortPeriod: 126, longPeriod: 252, volatilityPeriod: 252, minVolatilityObservations: 240, liquidityFilterPct: 0.1, liquidityMinObservations: 110, rebalanceMonths: [6, 12], stopLossEnabled: false, stopLossPct: 0.15, trailingStopEnabled: false, trailingStopPct: 0.2, portfolioProtectionEnabled: false, maxPortfolioDrawdownPct: 0.15, takeProfitEnabled: false, slippagePct: 0.0005, maxBidAskSpreadPct: 0.005 });
   });
   it('reads the block from the specification', () => {
     const c = config({ TRADING_MODE: 'PAPER', LIVE_TRADING_ENABLED: 'false', MOMENTUM_INITIAL_CAPITAL: '100000', MOMENTUM_MAX_STOCKS: '10', MOMENTUM_SHORT_PERIOD: '126', MOMENTUM_LONG_PERIOD: '252', MOMENTUM_LEVERAGE: '1', MOMENTUM_REBALANCE_MONTHS: '6,12', MOMENTUM_STOP_LOSS_ENABLED: 'false', MOMENTUM_STOP_LOSS_PERCENT: '15', MOMENTUM_SLIPPAGE_PERCENT: '0.05', MOMENTUM_MARKET_OPEN: '09:15' });
@@ -127,6 +127,22 @@ describe('virtual portfolio', () => {
     expect(executePendingExits(l, 'X', prices({}), '2027-01-01', c)).toEqual([]);
     expect(executePendingExits(l, 'X', prices({ A: 80 }), '2027-01-04', c)).toEqual([expect.objectContaining({ symbol: 'A', status: 'FILLED', reason: expect.stringContaining('rank 80') })]);
     expect(l.trades[0].exit).toBe('REBALANCE_EXIT'); expectBalanced(l);
+  });
+  it('retries a skipped purchase without duplicating it in the same session', () => {
+    const l = newLedger(10000), c = config({ MOMENTUM_MAX_STOCKS: '1' });
+    const skipped = rebalance(l, 'P', pick('A'), () => '', prices({}), '2026-12-18', c)[0];
+    const pending = [{ ...pick('A')[0], planId: 'P', targetValue: skipped.targetValue!, since: skipped.date, reason: skipped.reason }];
+    const first = executePendingPurchases(l, pending, prices({ A: 100 }), '2026-12-21', c);
+    expect(first.decisions).toEqual([expect.objectContaining({ symbol: 'A', status: 'FILLED', reason: expect.stringContaining('Retry') })]);
+    expect(executePendingPurchases(l, first.remaining, prices({ A: 100 }), '2026-12-21', c).decisions).toEqual([]);
+    expectBalanced(l);
+  });
+  it('writes off an untradeable holding without creating sale proceeds', () => {
+    const l = newLedger(10000); buy(l, 'A', 50, 100, '2026-01-01', cfg); const cash = l.cash;
+    writeOff(l, 'A', '2026-12-31', 'Stopped trading');
+    expect(l.cash).toBe(cash); expect(l.holdings).toEqual([]);
+    expect(l.trades[0]).toMatchObject({ symbol: 'A', exit: 'DELISTED', averageSell: 0, netPnl: expect.any(Number) });
+    expect(l.trades[0].netPnl).toBeLessThan(-5000); expectBalanced(l);
   });
   it('refuses leverage, fractions and short sales', () => {
     const l = newLedger(1000);

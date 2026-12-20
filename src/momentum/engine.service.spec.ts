@@ -22,7 +22,7 @@ const CALENDAR = Array.from({ length: 200 }, (_, i) => new Date(Date.UTC(2026, 7
 
 /** A simulated exchange that publishes a session's candles on the following day, as Upstox does. */
 class FakeMarket {
-  online = true; down = new Set<string>(); missing = new Set<string>(); locked = new Map<string, 'BUY' | 'SELL'>(); calls = { quotes: 0, candles: 0 };
+  online = true; down = new Set<string>(); missing = new Set<string>(); wide = new Set<string>(); locked = new Map<string, 'BUY' | 'SELL'>(); calls = { quotes: 0, candles: 0 };
   drift: Record<string, number> = Object.fromEntries(NAMES.map((n, i) => [n, 0.004 - i * 0.0006]));
   splits: { symbol: string; date: string; ratio: number }[] = []; jumps: { symbol: string; date: string; factor: number }[] = [];
   news: { symbol: string; isin: string; ex: string; subject: string; face: number }[] = [];
@@ -48,7 +48,7 @@ class FakeMarket {
   }
   async quotes(keys: string[]) {
     this.calls.quotes++; if (this.down.has('quotes')) throw new Error('HTTP 503'); const date = istDate(this.now), out: any = {};
-    for (const key of keys) { const s = key.slice(7); if (this.missing.has(s)) continue; const open = this.price(s, date, date, 'open'), price = Math.round(open * 1.004 * 100) / 100, lock = this.locked.get(s); out[key] = { price, open, bid: lock === 'SELL' ? undefined : price, ask: lock === 'BUY' ? undefined : price, tradeTime: this.now.toISOString(), fetchedAt: this.now.toISOString() }; }
+    for (const key of keys) { const s = key.slice(7); if (this.missing.has(s)) continue; const open = this.price(s, date, date, 'open'), price = Math.round(open * 1.004 * 100) / 100, lock = this.locked.get(s), wide = this.wide.has(s); out[key] = { price, open, bid: lock === 'SELL' ? undefined : wide ? price * 0.99 : price, ask: lock === 'BUY' ? undefined : wide ? price * 1.01 : price, tradeTime: this.now.toISOString(), fetchedAt: this.now.toISOString() }; }
     return out;
   }
   async actions() { if (this.down.has('actions')) throw new Error('HTTP 403'); return { asOf: istDate(this.now), at: this.now.toISOString(), rows: this.news }; }
@@ -116,6 +116,10 @@ describe('momentum paper engine', () => {
     await tick('2026-12-18', '09:47');
     expect(symbols()).toEqual(['AAA', 'CCC']); expect(state().decisions.find(d => d.symbol === 'BBB')).toMatchObject({ status: 'SKIPPED', reason: expect.stringContaining('no usable market price') });
     expect(state().decisions.find(d => d.symbol === 'AAA')!.referencePrice).toBe(market.price('AAA', '2026-12-18', '2026-12-18', 'open'));
+    expect(state().pendingBuys).toEqual([expect.objectContaining({ symbol: 'BBB' })]);
+    market.missing.delete('BBB'); await tick('2026-12-21', '08:00'); await tick('2026-12-21', '09:16');
+    expect(symbols()).toEqual(['AAA', 'BBB', 'CCC']); expect(state().pendingBuys).toEqual([]);
+    expect(state().decisions).toEqual(expect.arrayContaining([expect.objectContaining({ symbol: 'BBB', status: 'FILLED', reason: expect.stringContaining('Retry') })]));
   });
 
   it('does not buy a stock locked at the upper limit or sell one without buyers', async () => {
@@ -125,6 +129,13 @@ describe('momentum paper engine', () => {
     for (const d of market.days('2027-01-04')) if (d > '2026-12-18') for (const t of ['08:00', '09:16', '09:50', '16:30']) await tick(d, t);
     expect(state().ledger.holdings.find(h => h.symbol === 'BBB')!.exitPending).toBeDefined();
     market.locked.clear(); await tick('2027-01-05'); expect(symbols()).not.toContain('BBB'); balanced();
+  });
+
+  it('rejects a wide bid/ask spread and retries the purchase later', async () => {
+    market.wide.add('AAA'); await tick('2026-12-18', '08:00'); await tick('2026-12-18', '09:16'); await tick('2026-12-18', '09:50');
+    expect(symbols()).toEqual(['BBB', 'CCC']); expect(state().pendingBuys).toEqual([expect.objectContaining({ symbol: 'AAA' })]);
+    market.wide.clear(); await tick('2026-12-21', '08:00'); await tick('2026-12-21', '09:16');
+    expect(symbols()).toEqual(['AAA', 'BBB', 'CCC']); expect(state().pendingBuys).toEqual([]); balanced();
   });
 
   it('survives outages of every data source and then carries on', async () => {
@@ -238,7 +249,7 @@ describe('momentum paper engine', () => {
   it('closes a holding that has stopped trading for good', async () => {
     await live('2026-12-18', '2026-12-21'); const real = market.candles.bind(market); market.missing.add('AAA'); market.candles = async (k, f, t) => (await real(k, f, t)).filter(c => !k.endsWith('AAA') || c.timestamp < '2026-12-22');
     process.env.MOMENTUM_MIN_COVERAGE_PERCENT = '50'; for (const d of market.days('2027-01-22')) if (d >= '2026-12-22') for (const t of ['08:00', '09:16', '09:50', '16:30']) await tick(d, t);
-    expect(symbols()).not.toContain('AAA'); expect(state().ledger.trades).toEqual(expect.arrayContaining([expect.objectContaining({ symbol: 'AAA', exit: 'DELISTED' })])); balanced();
+    expect(symbols()).not.toContain('AAA'); expect(state().ledger.trades).toEqual(expect.arrayContaining([expect.objectContaining({ symbol: 'AAA', exit: 'DELISTED', averageSell: 0 })])); balanced();
   });
 
   it('keeps protections off by default and sells at the next open when one is enabled', async () => {
