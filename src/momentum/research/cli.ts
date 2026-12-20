@@ -16,6 +16,7 @@ import { Candle } from '../../domain';
 import { loadMomentumConfig, MomentumConfig } from '../momentum.config';
 import { BacktestRun, Disputed, MomentumBacktest } from './backtest';
 import { argument } from './download';
+import { estimateEquityTax } from './tax';
 
 const readTri = (path: string): Candle[] => readFileSync(path, 'utf8').trim().split('\n').slice(1).map(l => l.split(',')).map(([d, v]) => ({ timestamp: d, open: +v, high: +v, low: +v, close: +v, volume: 0 }));
 const BASELINE = { STRATEGY: 'NIFTY500_MOMENTUM' };
@@ -27,11 +28,12 @@ export function summarise(run: BacktestRun, benchmark: Candle[]) {
   // The benchmark starts at the close before the first purchases.
   let start = benchmark.findIndex(c => c.timestamp >= run.from) - 1; if (start < 0) start = 0;
   const m = computeMetrics(run.capital, run.equity.map(p => ({ ...p, inPosition: p.cash < p.equity })), trades, benchmark.slice(start).filter(c => c.timestamp <= run.to), 0);
+  const tax = estimateEquityTax(run.ledger.trades);
   return {
     from: run.from, to: run.to, years: m.years, finalEquity: run.finalEquity, liquidationValue: run.liquidationValue, netProfit: m.netProfit, returnPct: m.netProfitPct, cagrPct: m.cagrPct, maxDrawdownPct: m.maxDrawdownPct,
     drawdownFrom: m.maxDrawdownPeakDate, drawdownTo: m.maxDrawdownTroughDate, sharpe: m.sharpe, completedTrades: m.trades, winRatePct: m.winRatePct, profitFactor: Number.isFinite(m.profitFactor) ? m.profitFactor : null,
     charges: run.ledger.charges, slippage: run.ledger.slippage, dividends: run.ledger.income, averageCashPct: (run.equity.reduce((a, p) => a + p.cash / p.equity, 0) / run.equity.length) * 100,
-    skipped: run.decisions.filter(d => d.status === 'SKIPPED').length, exits: m.exitReasons, delisted: run.delisted,
+    skipped: run.decisions.filter(d => d.status === 'SKIPPED').length, exits: m.exitReasons, delisted: run.delisted, tax,
     benchmark: { returnPct: m.benchmark.buyAndHoldReturnPct, cagrPct: m.benchmark.buyAndHoldCagrPct, maxDrawdownPct: m.benchmark.buyAndHoldMaxDrawdownPct },
   };
 }
@@ -63,7 +65,7 @@ function main() {
   console.log('\n=== Optional protections, one at a time (values from the specification; baseline unchanged) ===');
   const protections = [compare('Baseline', {}), compare('Stop-loss 15%', { MOMENTUM_STOP_LOSS_ENABLED: 'true' }), compare('Trailing stop 20%', { MOMENTUM_TRAILING_STOP_ENABLED: 'true' }), compare('Portfolio protection 15% drawdown', { MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' }), compare('Take profit 50%', { MOMENTUM_TAKE_PROFIT_ENABLED: 'true' }), compare('Stop-loss + trailing + portfolio protection', { MOMENTUM_STOP_LOSS_ENABLED: 'true', MOMENTUM_TRAILING_STOP_ENABLED: 'true', MOMENTUM_PORTFOLIO_PROTECTION_ENABLED: 'true' })];
   console.log('\n=== Robustness ===');
-  const robustness = [compare('No charges, no slippage', FREE), compare('Slippage 0.25% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.25' }), compare('Slippage 0.50% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.5' }), compare('Capital ₹10,00,000', { MOMENTUM_INITIAL_CAPITAL: '1000000' }), compare('Disputed constituents all included', {}, 'include'), compare('Disputed constituents all excluded', {}, 'exclude')];
+  const robustness = [compare('No charges, no slippage', FREE), compare('Slippage 0.25% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.25' }), compare('Slippage 0.50% per side', { MOMENTUM_SLIPPAGE_PERCENT: '0.5' }), compare('Severe slippage 1.00% per side', { MOMENTUM_SLIPPAGE_PERCENT: '1' }), compare('Capital ₹10,00,000', { MOMENTUM_INITIAL_CAPITAL: '1000000' }), compare('Disputed constituents all included', {}, 'include'), compare('Disputed constituents all excluded', {}, 'exclude')];
   // Same rules, first purchase on each of 24 other dates: how much of the result is the start date?
   const starts = Array.from({ length: 24 }, (_, i) => addDays(ten, i * 30)).map(from => { const s = test(from); return { from: s.from, cagrPct: s.cagrPct, benchmarkCagrPct: s.benchmark.cagrPct, maxDrawdownPct: s.maxDrawdownPct }; });
   const sorted = starts.map(s => s.cagrPct).sort((a, b) => a - b);

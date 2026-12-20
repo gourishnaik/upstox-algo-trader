@@ -254,6 +254,11 @@ Point-in-time constituents, rebuilt from 19 archived lists and NSE's index-chang
 NSE bhavcopies including companies delisted since; adjusted for splits, bonuses, rights and
 demergers; dividends credited; all charges and 0.05% slippage included. ₹1,00,000 up to 17 December 2026:
 
+The generated report also includes an **indicative post-tax view** by Indian financial year. It
+uses 20% STCG, 12.5% LTCG above the annual ₹1.25 lakh exemption and 4% cess. It is deliberately
+labelled an estimate: surcharge, dividend slab tax, loss carry-forward, the investor's other gains
+and exact FIFO tax lots require the investor's full books and are not inferred by the strategy.
+
 | | Strategy CAGR | Max drawdown | Nifty 500 TRI | Nifty500 Momentum 50 TRI |
 | --- | --- | --- | --- | --- |
 | 1 year | 24.5% | 14.7% | 3.2% | 6.7% |
