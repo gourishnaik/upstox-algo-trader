@@ -3,7 +3,9 @@
 #  - makes Windows warn before a shutdown, restart or sign-out ("Shut down anyway" still works)
 #  - opens the Upstox login when there is no valid session: after start-up, when it expires (daily 03:30 IST),
 #    and again at 08:30 IST on weekdays if nobody has signed in by then
-# Ending this script ends the trader with it (job object), so stopping the task is enough.
+# Ending this script ends the trader with it (job object). It ends by itself when the process that started it ends,
+# so stopping the task is enough, and a second copy exits at once.
+# Starts and stops are written to data\logs\launcher.log.
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot)
 Set-Location $repo
@@ -13,6 +15,11 @@ $port = 4300
 if (Test-Path '.env') { foreach ($line in Get-Content '.env') { if ($line -match '^\s*PORT\s*=\s*(\d+)') { $port = [int]$Matches[1] } } }
 $base = "http://localhost:$port"
 New-Item -ItemType Directory -Force 'data\logs' | Out-Null
+$single = New-Object Threading.Mutex($false, 'Local\UpstoxAlgoTraderLauncher')
+try { $first = $single.WaitOne(0) } catch [Threading.AbandonedMutexException] { $first = $true }
+if (-not $first) { "$(Get-Date -Format s) another launcher is already running; pid $PID exits" | Out-File 'data\logs\launcher.log' -Append -Encoding utf8; exit }
+$parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+$script:parent = Get-Process -Id $parentId -ErrorAction SilentlyContinue
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -30,10 +37,12 @@ public class ShutdownGuard : Form {
   readonly string reason;
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
   [DllImport("kernel32.dll")] static extern bool SetProcessShutdownParameters(uint level, uint flags);
+  [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
   public ShutdownGuard(string title, string reason) {
     this.reason = reason; Text = title; ShowInTaskbar = false; FormBorderStyle = FormBorderStyle.None; Opacity = 0;
     StartPosition = FormStartPosition.Manual; Location = new Point(-32000, -32000); Size = new Size(1, 1);
     SetProcessShutdownParameters(0x3FF, 0); // asked before the trader itself is told to end
+    SetConsoleCtrlHandler(IntPtr.Zero, true); // a stray Ctrl+C on the hidden console must not end it
   }
   protected override bool ShowWithoutActivation { get { return true; } }
   protected override CreateParams CreateParams { get { var p = base.CreateParams; p.ExStyle |= 0x80; return p; } } // not in Alt+Tab
@@ -70,9 +79,11 @@ $script:startAt = Get-Date
 $script:askedIn = $null
 $script:nextLoginCheck = Get-Date
 
+function Write-LauncherLog([string]$text) { "$(Get-Date -Format s) $text" | Out-File 'data\logs\launcher.log' -Append -Encoding utf8 }
 function Start-Trader {
   $script:trader = Start-Process -FilePath $node -ArgumentList 'dist/main.js' -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardError 'data\logs\launcher-error.log' -PassThru
   [KillWithParent]::Add($script:trader)
+  Write-LauncherLog "trader started, pid $($script:trader.Id)"
 }
 function Test-Online {
   $client = New-Object Net.Sockets.TcpClient
@@ -108,10 +119,12 @@ $timer = New-Object Windows.Forms.Timer
 $timer.Interval = 2000
 $timer.add_Tick({
   try {
-    if ($script:trader -and $script:trader.HasExited) { $script:trader = $null; $script:startAt = (Get-Date).AddSeconds(10) }
+    if ($script:parent -and $script:parent.HasExited) { Write-LauncherLog 'the task that started this launcher has ended'; $timer.Stop(); [Windows.Forms.Application]::Exit(); return }
+    if ($script:trader -and $script:trader.HasExited) { Write-LauncherLog "trader ended with exit code $($script:trader.ExitCode), starting again in 10 s"; $script:trader = $null; $script:startAt = (Get-Date).AddSeconds(10) }
     if (-not $script:trader) { if ((Get-Date) -ge $script:startAt) { Start-Trader }; return }
     if ((Get-Date) -ge $script:nextLoginCheck) { Open-LoginIfNeeded }
-  } catch { "$(Get-Date -Format s) $_" | Out-File 'data\logs\launcher.log' -Append -Encoding utf8 }
+  } catch { Write-LauncherLog "error: $_" }
 })
+Write-LauncherLog "launcher started, pid $PID"
 $timer.Start()
-[Windows.Forms.Application]::Run($guard)
+try { [Windows.Forms.Application]::Run($guard) } finally { Write-LauncherLog 'launcher ending' }
